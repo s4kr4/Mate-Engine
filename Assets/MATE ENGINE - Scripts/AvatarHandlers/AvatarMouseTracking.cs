@@ -47,6 +47,7 @@ public class AvatarMouseTracking : MonoBehaviour
     bool wasTracking;
 
     Vrm10Instance vrm10;
+    readonly VRMate.EyeGaze eyeGaze = new VRMate.EyeGaze();
     int currStateHash, nextStateHash;
 
     void Start()
@@ -123,7 +124,7 @@ public class AvatarMouseTracking : MonoBehaviour
     void LateUpdate()
     {
         bool tracks = enableMouseTracking || TargetScreenPoint.HasValue;
-        if (!tracks || !mainCam || !animator) { wasTracking = false; return; }
+        if (!tracks || !mainCam || !animator) { wasTracking = false; StepVrmEye(false, 0f, 0f); return; }
         if (!wasTracking && !enableMouseTracking)
         {
             // Resuming for a target with the setting off: while stopped, the drivers kept the turn they last
@@ -143,6 +144,7 @@ public class AvatarMouseTracking : MonoBehaviour
         if (IsAllowed("Head")) DoHead();
         DoSpine();
         if (IsAllowed("Eye")) DoEye();
+        else StepVrmEye(false, 0f, 0f);
     }
 
     bool IsAllowed(string f)
@@ -201,15 +203,12 @@ public class AvatarMouseTracking : MonoBehaviour
         if (vrm10 && vrmLookAtTarget)
         {
             vrmLookAtTarget.position = world;
-            var par = vrmLookAtTarget.parent ?? transform;
-            Matrix4x4 mtx = Matrix4x4.TRS(par.position, par.rotation, Vector3.one);
-            var (rawYaw, rawPitch) = mtx.CalcYawPitch(world);
-            float yaw = Mathf.Clamp(-rawYaw, -eyeYawLimit, eyeYawLimit);
-            float pitch = Mathf.Clamp(rawPitch, -eyePitchLimit, eyePitchLimit);
-            var currFwd = vrmLookAtTarget.forward;
-            var tgtFwd = Quaternion.Euler(-pitch, yaw, 0f) * Vector3.forward;
-            var smooth = Vector3.Slerp(currFwd, tgtFwd, Time.deltaTime * eyeSmoothness);
-            vrmLookAtTarget.rotation = Quaternion.LookRotation(smooth);
+            // UniVRM's own function, so the angles follow the convention its look-at reads them in.
+            if (vrm10.isActiveAndEnabled)
+            {
+                var (yaw, pitch) = vrm10.Runtime.LookAt.CalculateYawPitchFromLookAtPosition(world);
+                StepVrmEye(true, yaw, pitch);
+            }
             return;
         }
         if (!leftEyeBone || !rightEyeBone || !eyeCenter) return;
@@ -223,6 +222,21 @@ public class AvatarMouseTracking : MonoBehaviour
         rightEyeDriver.localRotation = Quaternion.Slerp(rightEyeDriver.localRotation, eyeRot, Time.deltaTime * eyeSmoothness);
         leftEyeBone.localRotation = Quaternion.Slerp(leftEyeBone.localRotation, leftEyeDriver.localRotation, eyeBlend);
         rightEyeBone.localRotation = Quaternion.Slerp(rightEyeBone.localRotation, rightEyeDriver.localRotation, eyeBlend);
+    }
+
+    // InitEye sets the VRM 1.0 look-at to YawPitchValue, which reads only the values handed to it; the eyes stayed
+    // still while nothing handed them. That value is kept until the next one, so stopping eases it back to the front
+    // (active false) instead of leaving the eyes on the last point.
+    void StepVrmEye(bool active, float yaw, float pitch)
+    {
+        // Runtime is made in Vrm10Instance.Start; making it from here first could build the eye origin off the initial pose.
+        if (!vrm10 || !vrm10.isActiveAndEnabled) return;
+        // No eyeYawLimit/eyePitchLimit here: a VRM model limits its eyes itself by scaling the input with its range map,
+        // so clipping first would limit twice and leave the eyes barely moving.
+        if (!eyeGaze.Step(active, yaw, pitch, float.PositiveInfinity, float.PositiveInfinity, eyeSmoothness, Time.deltaTime)) return;
+        // NaN fails to 0, so a broken blend cannot hand NaN to the eyes.
+        float blend = eyeBlend > 0f ? Mathf.Min(eyeBlend, 1f) : 0f;
+        vrm10.Runtime.LookAt.SetYawPitchManually(eyeGaze.Yaw * blend, eyeGaze.Pitch * blend);
     }
 
     void OnDestroy()
