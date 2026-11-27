@@ -13,7 +13,7 @@ namespace VRMate
     /// <summary>
     /// Owns the connection to the brain. Socket work happens on background threads inside LinkClient;
     /// this component drains its events on the main thread and routes them to SpeechPlayer
-    /// (expressions and motions included, so that cancel and disconnect undo them in order).
+    /// (expressions, motions and looks included, so that cancel and disconnect undo them in order).
     /// </summary>
     [DisallowMultipleComponent]
     public class BrainLink : MonoBehaviour, IVoiceInputSource
@@ -203,6 +203,17 @@ namespace VRMate
                 if (SpeechPlayer.Instance != null)
                 {
                     SpeechPlayer.Instance.OnMotionStop();
+                }
+
+                return;
+            }
+
+            var look = message as LookMessage;
+            if (look != null)
+            {
+                if (SpeechPlayer.Instance != null)
+                {
+                    SpeechPlayer.Instance.OnLook(look.Target);
                 }
 
                 return;

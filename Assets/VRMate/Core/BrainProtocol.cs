@@ -149,6 +149,8 @@ namespace VRMate
                     return InterpretCueMessage(obj, CueKind.Motion);
                 case "motion_stop":
                     return new MotionStopMessage();
+                case "look":
+                    return InterpretLook(obj);
                 case "listen":
                     return InterpretListen(obj);
                 case "heard":
@@ -195,9 +197,10 @@ namespace VRMate
             obj.TryGetValue("visemes", out visemesToken);
 
             // An unusable cue is dropped on its own; the sentence is still spoken and shown.
-            var problems = new List<string>(2);
+            var problems = new List<string>(3);
             var expression = ReadSayCue(obj, CueKind.Expression, problems);
             var motion = ReadSayCue(obj, CueKind.Motion, problems);
+            var look = ReadSayLook(obj, problems);
             double? holdAt = null;
             if (motion != null)
             {
@@ -216,7 +219,78 @@ namespace VRMate
                 }
             }
 
-            return new SayMessage(id, turn, (string)textToken, hasAudio, audio, ReadVisemes(visemesToken), expression, motion, problems, holdAt);
+            return new SayMessage(id, turn, (string)textToken, hasAudio, audio, ReadVisemes(visemesToken), expression, motion, problems, holdAt, look);
+        }
+
+        /// <summary>Absent and null both mean "keep looking where it looks now" in a say.</summary>
+        private static LookTargetKind? ReadSayLook(JObject obj, List<string> problems)
+        {
+            JToken token;
+            if (!obj.TryGetValue("look", out token) || token.Type == JTokenType.Null)
+            {
+                return null;
+            }
+
+            LookTargetKind target;
+            string problem;
+            if (!TryReadLookTarget(token, "say: look", out target, out problem))
+            {
+                problems.Add(problem);
+                return null;
+            }
+
+            return target;
+        }
+
+        private static BrainMessage InterpretLook(JObject obj)
+        {
+            const string where = "look: target";
+            JToken token;
+            if (!obj.TryGetValue("target", out token) || token.Type == JTokenType.Null)
+            {
+                return new InvalidMessage(null, where + " is missing", isCue: true);
+            }
+
+            LookTargetKind target;
+            string problem;
+            if (!TryReadLookTarget(token, where, out target, out problem))
+            {
+                return new InvalidMessage(null, problem, isCue: true);
+            }
+
+            return new LookMessage(target);
+        }
+
+        /// <summary>
+        /// Only the exact names count (ordinal, after JSON unescaping; no case folding, trimming or
+        /// normalization). The problem is bounded in length like TryReadCueName's.
+        /// </summary>
+        private static bool TryReadLookTarget(JToken token, string where, out LookTargetKind target, out string problem)
+        {
+            target = LookTargetKind.Cursor;
+            problem = null;
+            if (token.Type != JTokenType.String)
+            {
+                problem = where + " is not a string (" + token.Type + ")";
+                return false;
+            }
+
+            var value = (string)token;
+            switch (value)
+            {
+                case "cursor":
+                    target = LookTargetKind.Cursor;
+                    return true;
+                case "window":
+                    target = LookTargetKind.Window;
+                    return true;
+                case "user":
+                    target = LookTargetKind.User;
+                    return true;
+                default:
+                    problem = where + " is not a known target '" + Shorten(value) + "'";
+                    return false;
+            }
         }
 
         private enum CueKind

@@ -78,6 +78,13 @@ namespace VRMate
             RunActions();
         }
 
+        /// <summary>A standalone look message: followed at once, and given back to the cursor by cancel and disconnect.</summary>
+        public void OnLook(LookTargetKind target)
+        {
+            sequencer.OnLook(target);
+            RunActions();
+        }
+
         public void OnCancel()
         {
             sequencer.OnCancel();
@@ -236,6 +243,17 @@ namespace VRMate
                 if (MotionPlayer.Instance != null)
                 {
                     MotionPlayer.Instance.Stop();
+                }
+
+                return;
+            }
+
+            var setLook = action as SetLook;
+            if (setLook != null)
+            {
+                if (LookTarget.Instance != null)
+                {
+                    LookTarget.Instance.Set(setLook.Target);
                 }
 
                 return;
