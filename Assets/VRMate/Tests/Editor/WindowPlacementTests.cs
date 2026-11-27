@@ -978,4 +978,562 @@ namespace VRMate.Tests
             Assert.That(saver.Tick(2f, 10f, 0f, true), Is.True, "A は 1 秒");
         }
     }
+
+    /// <summary>
+    /// 起動時にウィンドウを復元する手順。呼び出し側は毎フレーム Next を 1 回呼び、返した 1 手だけを実行する。
+    /// 復元する位置があれば「位置 → 大きさ」、無ければ「大きさ」だけを 1 巡として書き、大きさを書いた次の呼び出しで、
+    /// そのとき読んだ大きさと位置（位置が無いときは大きさだけ）が目標と合っているかを見る。合っていれば終え、
+    /// 合っていなければ次の巡を書き、MaxRounds 巡を終えても合わなければあきらめる。終えた後とあきらめた後は何も書かない。
+    /// 最初の呼び出しと、位置を書いた次の呼び出しでは、渡された観測を見ない。Rounds は大きさを書いた回数。
+    /// 各テストの仕様文は Description に書く。
+    /// </summary>
+    public class RestoreSequenceTests
+    {
+        // ---- ハーネス ----
+
+        /// <summary>Next を呼ぶ時点で読んだ大きさと位置が、目標と合っているか。</summary>
+        private readonly struct Observation
+        {
+            public Observation(bool size, bool position)
+            {
+                Size = size;
+                Position = position;
+            }
+
+            public bool Size { get; }
+
+            public bool Position { get; }
+
+            public override string ToString()
+            {
+                return "大きさ" + (Size ? "○" : "×") + "位置" + (Position ? "○" : "×");
+            }
+        }
+
+        private static readonly Observation Both = new Observation(true, true);
+        private static readonly Observation SizeOnly = new Observation(true, false);
+        private static readonly Observation PositionOnly = new Observation(false, true);
+        private static readonly Observation Neither = new Observation(false, false);
+
+        private static readonly Observation[] AllObservations = { Both, SizeOnly, PositionOnly, Neither };
+
+        // 位置があるときに「合っていない」となる観測
+        private static readonly Observation[] MismatchesWithPosition = { SizeOnly, PositionOnly, Neither };
+
+        // 位置が無いときに「合っていない」となる観測（位置の観測は見ない）
+        private static readonly Observation[] MismatchesWithoutPosition = { PositionOnly, Neither };
+
+        private const RestoreStep None = RestoreStep.None;
+        private const RestoreStep SetPosition = RestoreStep.SetPosition;
+        private const RestoreStep SetSize = RestoreStep.SetSize;
+        private const RestoreStep Done = RestoreStep.Done;
+        private const RestoreStep GiveUp = RestoreStep.GiveUp;
+
+        private static Observation[] Seq(params Observation[] observations)
+        {
+            return observations;
+        }
+
+        private static RestoreStep[] Steps(params RestoreStep[] steps)
+        {
+            return steps;
+        }
+
+        private static Observation[] Repeat(Observation observation, int count)
+        {
+            var observations = new Observation[count];
+            for (var i = 0; i < count; i++)
+            {
+                observations[i] = observation;
+            }
+
+            return observations;
+        }
+
+        private static string Describe(IReadOnlyList<Observation> observations)
+        {
+            var parts = new List<string>();
+            foreach (var o in observations)
+            {
+                parts.Add(o.ToString());
+            }
+
+            return "[" + string.Join(" ", parts) + "]";
+        }
+
+        private static string Describe(IReadOnlyList<RestoreStep> steps)
+        {
+            var parts = new List<string>();
+            foreach (var s in steps)
+            {
+                parts.Add(s.ToString());
+            }
+
+            return "[" + string.Join(" ", parts) + "]";
+        }
+
+        /// <summary>観測を 1 つずつ Next に渡し、返った手を順に集める。</summary>
+        private static List<RestoreStep> Feed(RestoreSequence sequence, IReadOnlyList<Observation> observations)
+        {
+            var steps = new List<RestoreStep>();
+            foreach (var o in observations)
+            {
+                steps.Add(sequence.Next(o.Size, o.Position));
+            }
+
+            return steps;
+        }
+
+        /// <summary>新しい手順に観測を順に渡し、返った手が expected と一致することを確かめる。使った手順を返す。</summary>
+        private static RestoreSequence AssertSteps(bool hasPosition, Observation[] observations, RestoreStep[] expected, string because)
+        {
+            Assert.That(observations.Length, Is.EqualTo(expected.Length), because + ": テストの観測と期待の長さが違う");
+
+            var sequence = new RestoreSequence(hasPosition);
+            var actual = Feed(sequence, observations);
+
+            Assert.That(
+                actual,
+                Is.EqualTo(expected),
+                because + "（位置 " + (hasPosition ? "あり" : "なし") + " / 観測 " + Describe(observations) + "）: 期待 " + Describe(expected) + "、実際 " + Describe(actual));
+            return sequence;
+        }
+
+        private static string Where(bool hasPosition, IReadOnlyList<Observation> observations, IReadOnlyList<RestoreStep> steps)
+        {
+            return "位置 " + (hasPosition ? "あり" : "なし") + " / 観測 " + Describe(observations) + " / " + steps.Count + " 回目";
+        }
+
+        /// <summary>
+        /// 観測の並びを総当たりする。長さは 2 × MaxRounds + 3 で、位置があるときに 3 巡してあきらめるまでの 7 回に、
+        /// その後の呼び出し 2 回を足したもの。index の 4 進の各桁が、その回の観測（AllObservations の番号）になる。
+        /// </summary>
+        private const int ExhaustiveLength = 2 * 3 + 3;
+
+        private static int ExhaustiveCount
+        {
+            get
+            {
+                var count = 1;
+                for (var i = 0; i < ExhaustiveLength; i++)
+                {
+                    count *= AllObservations.Length;
+                }
+
+                return count;
+            }
+        }
+
+        private static Observation[] ExhaustiveObservations(int index)
+        {
+            var observations = new Observation[ExhaustiveLength];
+            for (var i = 0; i < ExhaustiveLength; i++)
+            {
+                observations[i] = AllObservations[index % AllObservations.Length];
+                index /= AllObservations.Length;
+            }
+
+            return observations;
+        }
+
+        // ---- 最初の巡 ----
+
+        [Test]
+        [Description("復元する位置があるとき、最初の手は位置の書き込みで、その次が大きさの書き込みである")]
+        public void Next_WritesPositionThenSize_WhenPositionExists()
+        {
+            foreach (var first in AllObservations)
+            {
+                foreach (var second in AllObservations)
+                {
+                    AssertSteps(true, Seq(first, second), Steps(SetPosition, SetSize), "最初の巡");
+                }
+            }
+        }
+
+        [Test]
+        [Description("復元する位置が無いとき、位置は書かず、大きさだけを書く")]
+        public void Next_WritesOnlySize_WhenNoPosition()
+        {
+            foreach (var first in AllObservations)
+            {
+                AssertSteps(false, Seq(first), Steps(SetSize), "最初の手");
+            }
+
+            // 合わないまま呼び続けても、位置を書く手は一度も返さない
+            foreach (var mismatch in MismatchesWithoutPosition)
+            {
+                AssertSteps(
+                    false,
+                    Repeat(mismatch, 8),
+                    Steps(SetSize, SetSize, SetSize, GiveUp, None, None, None, None),
+                    "合わないまま呼び続ける");
+            }
+        }
+
+        [Test]
+        [Description("最初の呼び出しと、位置を書いた次の呼び出しでは、渡された観測は次の手に影響しない")]
+        public void Next_IgnoresObservation_OnFirstCallAndRightAfterWritingPosition()
+        {
+            foreach (var o in AllObservations)
+            {
+                AssertSteps(true, Seq(o), Steps(SetPosition), "最初の呼び出し、位置あり");
+                AssertSteps(false, Seq(o), Steps(SetSize), "最初の呼び出し、位置なし");
+
+                // 1 巡目・2 巡目・3 巡目の、位置を書いた次の呼び出しに o を渡す
+                AssertSteps(true, Seq(Both, o), Steps(SetPosition, SetSize), "1 巡目に位置を書いた次");
+                AssertSteps(true, Seq(Both, Both, Neither, o), Steps(SetPosition, SetSize, SetPosition, SetSize), "2 巡目に位置を書いた次");
+                AssertSteps(
+                    true,
+                    Seq(Both, Both, Neither, Both, SizeOnly, o),
+                    Steps(SetPosition, SetSize, SetPosition, SetSize, SetPosition, SetSize),
+                    "3 巡目に位置を書いた次");
+            }
+        }
+
+        // ---- 大きさを書いた後の判定 ----
+
+        [Test]
+        [Description("大きさを書いた後に大きさと位置の両方が合っていれば、復元を終える")]
+        public void Next_FinishesRestoring_WhenSizeAndPositionMatchAfterWritingSize()
+        {
+            foreach (var first in AllObservations)
+            {
+                foreach (var second in AllObservations)
+                {
+                    var sequence = AssertSteps(true, Seq(first, second, Both), Steps(SetPosition, SetSize, Done), "1 巡目で合う");
+                    Assert.That(sequence.Rounds, Is.EqualTo(1), "1 巡で終えたときの巡の数");
+                }
+            }
+        }
+
+        [Test]
+        [Description("大きさを書いた後に大きさが合っていなければ、位置と大きさをもう一度書く")]
+        public void Next_WritesPositionAndSizeAgain_WhenSizeDoesNotMatchAfterWritingSize()
+        {
+            foreach (var mismatch in new[] { PositionOnly, Neither })
+            {
+                var sequence = AssertSteps(
+                    true,
+                    Seq(Both, Both, mismatch, Both, Both),
+                    Steps(SetPosition, SetSize, SetPosition, SetSize, Done),
+                    "1 巡目の大きさが合わない");
+                Assert.That(sequence.Rounds, Is.EqualTo(2), "2 巡で終えたときの巡の数");
+            }
+        }
+
+        [Test]
+        [Description("大きさは合っているが位置が合っていなければ、位置と大きさをもう一度書く")]
+        public void Next_WritesPositionAndSizeAgain_WhenOnlyPositionDoesNotMatchAfterWritingSize()
+        {
+            var sequence = AssertSteps(
+                true,
+                Seq(Both, Both, SizeOnly, Both, Both),
+                Steps(SetPosition, SetSize, SetPosition, SetSize, Done),
+                "1 巡目の位置だけが合わない");
+            Assert.That(sequence.Rounds, Is.EqualTo(2), "2 巡で終えたときの巡の数");
+        }
+
+        [Test]
+        [Description("復元する位置が無いとき、位置が合っていなくても、大きさを書いた後に大きさが合っていれば復元を終える")]
+        public void Next_FinishesRestoring_WhenNoPositionAndSizeMatchesEvenIfPositionDoesNot()
+        {
+            foreach (var first in AllObservations)
+            {
+                foreach (var matched in new[] { Both, SizeOnly })
+                {
+                    var sequence = AssertSteps(false, Seq(first, matched), Steps(SetSize, Done), "位置なしで大きさが合う");
+                    Assert.That(sequence.Rounds, Is.EqualTo(1), "1 巡で終えたときの巡の数");
+                }
+            }
+        }
+
+        [Test]
+        [Description("復元する位置が無いとき、大きさを書いた後に大きさが合っていなければ、大きさだけをもう一度書く")]
+        public void Next_WritesOnlySizeAgain_WhenNoPositionAndSizeDoesNotMatch()
+        {
+            var sequence = AssertSteps(
+                false,
+                Seq(Both, PositionOnly, Neither, SizeOnly),
+                Steps(SetSize, SetSize, SetSize, Done),
+                "位置なしで 2 回合わない");
+            Assert.That(sequence.Rounds, Is.EqualTo(3), "3 巡で終えたときの巡の数");
+        }
+
+        /// <summary>matchRound 巡目の大きさを書いた後に初めて合う。それより前の巡は、合わない観測を順に使う。</summary>
+        [TestCase(true, 1)]
+        [TestCase(true, 2)]
+        [TestCase(true, 3)]
+        [TestCase(false, 1)]
+        [TestCase(false, 2)]
+        [TestCase(false, 3)]
+        [Description("1 巡目から 3 巡目のどの巡で合っても、その巡で復元を終え、巡の数はそれまでに大きさを書いた回数（1 巡なら 1、3 巡なら 3）になる")]
+        public void Next_FinishesRestoring_InTheRoundThatMatches(bool hasPosition, int matchRound)
+        {
+            var mismatches = hasPosition ? MismatchesWithPosition : MismatchesWithoutPosition;
+            var observations = new List<Observation>();
+            var expected = new List<RestoreStep>();
+            var sequence = new RestoreSequence(hasPosition);
+
+            Assert.That(sequence.Rounds, Is.EqualTo(0), "呼ぶ前の巡の数");
+
+            for (var round = 1; round <= matchRound; round++)
+            {
+                // その巡の書き込みを返す呼び出し（判定の呼び出しを除く）に渡す観測は、どれでもよい
+                if (round == 1)
+                {
+                    if (hasPosition)
+                    {
+                        observations.Add(Neither);
+                        expected.Add(SetPosition);
+                    }
+
+                    observations.Add(Both);
+                    expected.Add(SetSize);
+                }
+                else
+                {
+                    // 前の巡の判定。合わないので次の巡の最初の書き込みになる
+                    observations.Add(mismatches[(round - 2) % mismatches.Length]);
+                    if (hasPosition)
+                    {
+                        expected.Add(SetPosition);
+                        observations.Add(Both);
+                    }
+
+                    expected.Add(SetSize);
+                }
+            }
+
+            observations.Add(Both);
+            expected.Add(Done);
+
+            var actual = Feed(sequence, observations);
+
+            var where = "位置 " + (hasPosition ? "あり" : "なし") + " / " + matchRound + " 巡目で合う / 観測 " + Describe(observations);
+            Assert.That(actual, Is.EqualTo(expected), where + ": 期待 " + Describe(expected) + "、実際 " + Describe(actual));
+            Assert.That(sequence.Rounds, Is.EqualTo(matchRound), where + ": 巡の数");
+        }
+
+        // ---- あきらめる ----
+
+        [Test]
+        [Description("3 巡しても合わなければ、復元をあきらめて終える（それ以上は書かない）")]
+        public void Next_GivesUp_WhenStillMismatchedAfterThreeRounds()
+        {
+            foreach (var mismatch in MismatchesWithPosition)
+            {
+                var sequence = AssertSteps(
+                    true,
+                    Seq(Neither, Neither, mismatch, Neither, mismatch, Neither, mismatch, Both, Both),
+                    Steps(SetPosition, SetSize, SetPosition, SetSize, SetPosition, SetSize, GiveUp, None, None),
+                    "毎巡同じ合わなさ");
+                Assert.That(sequence.Rounds, Is.EqualTo(3), "あきらめたときの巡の数");
+                Assert.That(RestoreSequence.MaxRounds, Is.EqualTo(3), "巡の上限");
+            }
+
+            // 巡ごとに合わない理由が違う
+            AssertSteps(
+                true,
+                Seq(Both, Both, SizeOnly, Both, PositionOnly, Both, Neither, Both),
+                Steps(SetPosition, SetSize, SetPosition, SetSize, SetPosition, SetSize, GiveUp, None),
+                "巡ごとに違う合わなさ");
+
+            // 位置が無いときは大きさを 3 回書いてあきらめる
+            foreach (var mismatch in MismatchesWithoutPosition)
+            {
+                var sequence = AssertSteps(
+                    false,
+                    Seq(Both, mismatch, mismatch, mismatch, Both, Both),
+                    Steps(SetSize, SetSize, SetSize, GiveUp, None, None),
+                    "位置なしで 3 回合わない");
+                Assert.That(sequence.Rounds, Is.EqualTo(3), "位置なしであきらめたときの巡の数");
+            }
+        }
+
+        // ---- 終えた後 ----
+
+        [Test]
+        [Description("復元を終えた後、または、あきらめた後は、何度呼んでも何も書かない")]
+        public void Next_WritesNothing_AfterFinishingOrGivingUp()
+        {
+            var cases = new[]
+            {
+                new { HasPosition = true, Lead = Seq(Both, Both, Both), Last = Done, Rounds = 1, Label = "位置ありで終えた" },
+                new { HasPosition = true, Lead = Seq(Both, Both, Neither, Both, Neither, Both, Neither), Last = GiveUp, Rounds = 3, Label = "位置ありであきらめた" },
+                new { HasPosition = false, Lead = Seq(Both, SizeOnly), Last = Done, Rounds = 1, Label = "位置なしで終えた" },
+                new { HasPosition = false, Lead = Seq(Both, Neither, Neither, Neither), Last = GiveUp, Rounds = 3, Label = "位置なしであきらめた" },
+            };
+
+            foreach (var c in cases)
+            {
+                var sequence = new RestoreSequence(c.HasPosition);
+                var lead = Feed(sequence, c.Lead);
+                Assert.That(lead[lead.Count - 1], Is.EqualTo(c.Last), c.Label + ": 終わりの手（実際 " + Describe(lead) + "）");
+
+                for (var i = 0; i < 40; i++)
+                {
+                    var o = AllObservations[i % AllObservations.Length];
+                    Assert.That(sequence.Next(o.Size, o.Position), Is.EqualTo(None), c.Label + ": 終えた後 " + (i + 1) + " 回目（" + o + "）");
+                }
+
+                Assert.That(sequence.Rounds, Is.EqualTo(c.Rounds), c.Label + ": 終えた後も巡の数は変わらない");
+            }
+        }
+
+        // ---- 観測の並びの総当たり ----
+
+        [Test]
+        [Description("観測がどう並んでも、位置と大きさの書き込みは、位置があるとき合わせて 6 回、無いとき 3 回までで、その間に終えるかあきらめる")]
+        public void Next_BoundsWritesAndAlwaysEnds_ForEveryObservationOrder()
+        {
+            var checkedCount = 0;
+
+            foreach (var hasPosition in new[] { true, false })
+            {
+                var maxWrites = hasPosition ? 6 : 3;
+
+                for (var index = 0; index < ExhaustiveCount; index++)
+                {
+                    var observations = ExhaustiveObservations(index);
+                    var steps = Feed(new RestoreSequence(hasPosition), observations);
+
+                    var writes = 0;
+                    var positionWrites = 0;
+                    var ended = false;
+                    foreach (var step in steps)
+                    {
+                        if (step == SetPosition || step == SetSize)
+                        {
+                            writes++;
+                        }
+
+                        if (step == SetPosition)
+                        {
+                            positionWrites++;
+                        }
+
+                        ended |= step == Done || step == GiveUp;
+                    }
+
+                    if (writes > maxWrites || (!hasPosition && positionWrites > 0) || !ended)
+                    {
+                        Assert.Fail(
+                            "位置 " + (hasPosition ? "あり" : "なし") + " / 観測 " + Describe(observations) + ": 手 " + Describe(steps)
+                            + "（書き込み " + writes + " 回、位置 " + positionWrites + " 回、終わり " + (ended ? "あり" : "なし") + "）");
+                    }
+
+                    checkedCount++;
+                }
+            }
+
+            Assert.That(checkedCount, Is.EqualTo(2 * ExhaustiveCount));
+            Assert.That(checkedCount, Is.GreaterThan(0));
+        }
+
+        /// <summary>
+        /// 毎回の手を、それまでの手とその回の観測だけから決まる期待と比べる。最初は位置があれば位置、無ければ大きさ。
+        /// 位置の次は大きさ。大きさの次は、合っていれば終える、合っておらず巡が残っていれば次の巡の最初の書き込み、
+        /// 巡が残っていなければあきらめる。終えた後とあきらめた後は何もしない。巡の数は大きさを書いた回数と比べる。
+        /// </summary>
+        [Test]
+        [Description("観測がどう並んでも、復元を終えるのは、最後に大きさを書いた後の観測が（位置があるときは大きさと位置の両方、無いときは大きさが）合っているときに限る")]
+        public void Next_FinishesOnlyWhenObservationAfterLastSizeWriteMatches_ForEveryObservationOrder()
+        {
+            var checkedCount = 0;
+            var doneCount = 0;
+            var giveUpCount = 0;
+
+            foreach (var hasPosition in new[] { true, false })
+            {
+                for (var index = 0; index < ExhaustiveCount; index++)
+                {
+                    var observations = ExhaustiveObservations(index);
+                    var sequence = new RestoreSequence(hasPosition);
+
+                    var first = true;
+                    var previous = None;
+                    var sizeWrites = 0;
+                    var steps = new List<RestoreStep>();
+
+                    foreach (var o in observations)
+                    {
+                        var step = sequence.Next(o.Size, o.Position);
+                        steps.Add(step);
+
+                        var matched = o.Size && (!hasPosition || o.Position);
+                        RestoreStep expected;
+                        if (first)
+                        {
+                            expected = hasPosition ? SetPosition : SetSize;
+                        }
+                        else if (previous == SetPosition)
+                        {
+                            expected = SetSize;
+                        }
+                        else if (previous == SetSize)
+                        {
+                            if (matched)
+                            {
+                                expected = Done;
+                            }
+                            else if (sizeWrites < 3)
+                            {
+                                expected = hasPosition ? SetPosition : SetSize;
+                            }
+                            else
+                            {
+                                expected = GiveUp;
+                            }
+                        }
+                        else
+                        {
+                            expected = None;
+                        }
+
+                        if (step == SetSize)
+                        {
+                            sizeWrites++;
+                        }
+
+                        if (step != expected)
+                        {
+                            Assert.Fail(Where(hasPosition, observations, steps) + ": 期待 " + expected + "、実際 " + Describe(steps));
+                        }
+
+                        if (step == Done && !(previous == SetSize && matched))
+                        {
+                            Assert.Fail(Where(hasPosition, observations, steps) + ": 大きさを書いた後の観測が合っていないのに終えた " + Describe(steps));
+                        }
+
+                        // 位置を書いた直後は巡の数を見ない（巡を始めたが大きさはまだ書いていない）
+                        if (step != SetPosition && sequence.Rounds != sizeWrites)
+                        {
+                            Assert.Fail(
+                                Where(hasPosition, observations, steps) + ": 巡の数 " + sequence.Rounds + "、大きさを書いた回数 " + sizeWrites + " " + Describe(steps));
+                        }
+
+                        if (step == Done)
+                        {
+                            doneCount++;
+                        }
+                        else if (step == GiveUp)
+                        {
+                            giveUpCount++;
+                        }
+
+                        first = false;
+                        previous = step;
+                    }
+
+                    checkedCount++;
+                }
+            }
+
+            // 総当たりの中に、終える並びとあきらめる並びの両方が含まれていること
+            Assert.That(checkedCount, Is.EqualTo(2 * ExhaustiveCount));
+            Assert.That(doneCount, Is.GreaterThan(0), "終えた並びが無い");
+            Assert.That(giveUpCount, Is.GreaterThan(0), "あきらめた並びが無い");
+        }
+    }
 }
