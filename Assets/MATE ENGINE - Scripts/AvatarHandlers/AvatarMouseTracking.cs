@@ -27,6 +27,14 @@ public class AvatarMouseTracking : MonoBehaviour
     [Range(1f, 20f)] public float eyeSmoothness = 10f;
     [Range(0f, 1f)] public float headBlend = 1f, spineBlend = 1f, eyeBlend = 1f;
 
+    // Lets another component (VRMate's LookTarget) choose what the head, spine and eyes follow, as a screen
+    // point like Input.mousePosition; null follows the cursor. Doing it from outside would mean copying the whole
+    // tracking, so the smoothing, limits and permissions here stay the only ones. While a point is set the
+    // tracking runs even with enableMouseTracking off.
+    public static Vector3? TargetScreenPoint;
+
+    public static Vector3 TrackedScreenPoint() => TargetScreenPoint ?? Input.mousePosition;
+
     Animator animator;
     Camera mainCam;
 
@@ -36,6 +44,7 @@ public class AvatarMouseTracking : MonoBehaviour
 
     Quaternion headInitRot, spineInitRot;
     float spineTrackingWeight;
+    bool wasTracking;
 
     Vrm10Instance vrm10;
     int currStateHash, nextStateHash;
@@ -113,7 +122,18 @@ public class AvatarMouseTracking : MonoBehaviour
 
     void LateUpdate()
     {
-        if (!enableMouseTracking || !mainCam || !animator) return;
+        bool tracks = enableMouseTracking || TargetScreenPoint.HasValue;
+        if (!tracks || !mainCam || !animator) { wasTracking = false; return; }
+        if (!wasTracking && !enableMouseTracking)
+        {
+            // Resuming for a target with the setting off: while stopped, the drivers kept the turn they last
+            // followed, and the first frame would put it straight onto the bones. With the setting on this is
+            // skipped, so upstream's tracking still continues from where it was.
+            if (headDriver) headDriver.localRotation = Quaternion.identity;
+            if (spineDriver) spineDriver.localRotation = Quaternion.identity;
+            spineTrackingWeight = 0f;
+        }
+        wasTracking = true;
         var info = animator.GetCurrentAnimatorStateInfo(0);
         var next = animator.GetNextAnimatorStateInfo(0);
         bool trans = animator.IsInTransition(0);
@@ -143,7 +163,7 @@ public class AvatarMouseTracking : MonoBehaviour
     void DoHead()
     {
         if (!headBone || !headDriver) return;
-        var mouse = Input.mousePosition;
+        var mouse = TrackedScreenPoint();
         var world = mainCam.ScreenToWorldPoint(new Vector3(mouse.x, mouse.y, mainCam.nearClipPlane));
         var dir = (world - headDriver.position).normalized;
         var localDir = headDriver.parent.InverseTransformDirection(dir);
@@ -160,7 +180,7 @@ public class AvatarMouseTracking : MonoBehaviour
         if (!spineBone || !spineDriver) return;
         float targetW = IsAllowed("Spine") ? 1f : 0f;
         spineTrackingWeight = Mathf.MoveTowards(spineTrackingWeight, targetW, Time.deltaTime * spineFadeSpeed);
-        float normY = Mathf.Clamp01(Input.mousePosition.x / Screen.width);
+        float normY = Mathf.Clamp01(TrackedScreenPoint().x / Screen.width);
         float targetY = Mathf.Lerp(spineMinRotation, spineMaxRotation, normY);
         spineDriver.localRotation = Quaternion.Slerp(spineDriver.localRotation, Quaternion.Euler(0f, -targetY, 0f), Time.deltaTime * spineSmoothness);
         var baseRot = spineBone.localRotation;
@@ -176,7 +196,7 @@ public class AvatarMouseTracking : MonoBehaviour
 
     void DoEye()
     {
-        var mouse = Input.mousePosition;
+        var mouse = TrackedScreenPoint();
         var world = mainCam.ScreenToWorldPoint(new Vector3(mouse.x, mouse.y, mainCam.nearClipPlane));
         if (vrm10 && vrmLookAtTarget)
         {

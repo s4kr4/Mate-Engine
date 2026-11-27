@@ -84,15 +84,26 @@ namespace VRMate
     {
     }
 
+    public sealed class SetLook : SpeechAction
+    {
+        public SetLook(LookTargetKind target)
+        {
+            Target = target;
+        }
+
+        public LookTargetKind Target { get; }
+    }
+
     /// <summary>
     /// Orders says: at most one plays at a time, the rest wait in arrival order up to maxPending.
     /// Every say that is not cancelled gets exactly one "played"; "started" comes after its text is
     /// shown and only for says that actually start. Cancel and disconnect drop everything silently.
     /// Disconnect also moves to a new connection number: a restarted brain counts turns again from
     /// the start, so a reply is identified by connection and turn together, never by turn alone.
-    /// A say's expression and motion are shown when the say starts, right before its text; standalone
-    /// ones at once. Cancel and disconnect undo only what was actually shown: the expression (unless
-    /// neutral came after it) and the motion (unless stopped since).
+    /// A say's expression, motion and look are shown when the say starts, right before its text (the look
+    /// last); standalone ones at once. Cancel and disconnect undo only what was actually shown: the
+    /// expression (unless neutral came after it), the motion (unless stopped since) and the look (unless
+    /// it is the cursor again).
     /// Not thread-safe; call from one thread.
     /// </summary>
     public sealed class SpeechSequencer
@@ -106,6 +117,7 @@ namespace VRMate
         private long _connection;
         private bool _expressionShown;
         private bool _motionShown;
+        private bool _lookShown;
 
         public SpeechSequencer(int maxPending = DefaultMaxPending)
         {
@@ -181,6 +193,12 @@ namespace VRMate
             }
         }
 
+        /// <summary>Shown at once (every time, even when it looks there already), without touching the says.</summary>
+        public void OnLook(LookTargetKind target)
+        {
+            ShowLook(target);
+        }
+
         public void OnCancel()
         {
             StopAll();
@@ -218,12 +236,27 @@ namespace VRMate
                 _motionShown = false;
                 _actions.Add(new StopMotion());
             }
+
+            if (_lookShown)
+            {
+                ShowLook(LookTargetKind.Cursor);
+            }
         }
 
         private void ShowCues(SayMessage say)
         {
             OnExpression(say.Expression);
             OnMotion(say.Motion, say.MotionHoldAt);
+            if (say.Look.HasValue)
+            {
+                ShowLook(say.Look.Value);
+            }
+        }
+
+        private void ShowLook(LookTargetKind target)
+        {
+            _lookShown = target != LookTargetKind.Cursor;
+            _actions.Add(new SetLook(target));
         }
 
         private void ShowExpression(string name)

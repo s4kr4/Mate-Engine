@@ -44,7 +44,8 @@ namespace VRMate
             string expression = null,
             string motion = null,
             IReadOnlyList<string> problems = null,
-            double? motionHoldAt = null)
+            double? motionHoldAt = null,
+            LookTargetKind? look = null)
         {
             Id = id;
             Turn = turn;
@@ -55,6 +56,7 @@ namespace VRMate
             Expression = expression;
             Motion = motion;
             MotionHoldAt = motionHoldAt;
+            Look = look;
             Problems = problems == null || problems.Count == 0 ? NoProblems : new List<string>(problems).AsReadOnly();
         }
 
@@ -82,8 +84,11 @@ namespace VRMate
         /// <summary>Seconds into the motion to hold, or null for one-shot playback.</summary>
         public double? MotionHoldAt { get; }
 
+        /// <summary>Where to look from this say on, or null when absent or unusable.</summary>
+        public LookTargetKind? Look { get; }
+
         /// <summary>
-        /// Why an unusable expression or motion was dropped; the say itself still plays. Never null.
+        /// Why an unusable expression, motion or look was dropped; the say itself still plays. Never null.
         /// Each reason is bounded in length, so it can be used as a warn-once key.
         /// </summary>
         public IReadOnlyList<string> Problems { get; }
@@ -120,6 +125,29 @@ namespace VRMate
 
     public sealed class MotionStopMessage : BrainMessage
     {
+    }
+
+    /// <summary>What the avatar's head, spine and eyes follow; the avatar turns the name into a screen point.</summary>
+    public enum LookTargetKind
+    {
+        /// <summary>The mouse cursor: upstream's tracking as it is.</summary>
+        Cursor,
+
+        /// <summary>The frontmost visible window other than the avatar's own.</summary>
+        Window,
+
+        /// <summary>Straight ahead, at the person in front of the screen.</summary>
+        User,
+    }
+
+    public sealed class LookMessage : BrainMessage
+    {
+        public LookMessage(LookTargetKind target)
+        {
+            Target = target;
+        }
+
+        public LookTargetKind Target { get; }
     }
 
     /// <summary>Where the brain is in a push-to-talk turn.</summary>
@@ -180,7 +208,7 @@ namespace VRMate
         public string Reason { get; }
 
         /// <summary>
-        /// True for an expression or motion message. Its Reason is then bounded in length and names
+        /// True for an expression, motion or look message. Its Reason is then bounded in length and names
         /// the value, so it can be used as a warn-once key.
         /// </summary>
         public bool IsCue { get; }
