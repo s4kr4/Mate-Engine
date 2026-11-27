@@ -345,4 +345,118 @@ namespace VRMate
             return !float.IsNaN(value) && !float.IsInfinity(value);
         }
     }
+
+    /// <summary>
+    /// Decides when to write the size state's size back to a window whose size the scale change of a move
+    /// onto another monitor rewrote. Observe is called once a frame with the scale of the monitor the window
+    /// is on. A scale that differs from the one of the previous call (compared with float !=) is remembered
+    /// as a change, From to To, replacing an earlier one, for PendingSeconds: the size may change some frames
+    /// after the scale does. While a change is remembered, a size that does not match the size state (more
+    /// than 1px off on either side) but is within Tolerance of the size state times To/From on both sides
+    /// is to be rewritten; other sizes, such as a window stretched over a whole monitor, are left alone. At
+    /// most MaxRewrites rewrites happen within RewriteWindowSeconds, so a window going back and forth over a
+    /// monitor edge stops being written to. A call with a value that is not positive and finite returns
+    /// false and changes nothing; the first valid call only takes the scale.
+    /// Not thread-safe; call from one thread.
+    /// </summary>
+    public sealed class ScaleChangeResize
+    {
+        public const float PendingSeconds = 2f;
+        public const int MaxRewrites = 4;
+        public const float RewriteWindowSeconds = 1f;
+
+        // In px. The size Unity writes is rounded to whole pixels, and the size state times the ratio is not.
+        public const float Tolerance = 2f;
+
+        // The same tolerance as the size matching of WindowPlacementKeeper.
+        private const float StateTolerance = 1f;
+
+        // When the latest rewrites happened, oldest first; never more than MaxRewrites.
+        private readonly Queue<float> _rewrites = new Queue<float>(MaxRewrites);
+
+        private bool _hasScale;
+        private float _scale;
+
+        private bool _hasChange;
+        private float _changedAt;
+
+        /// <summary>The scale before the last change seen; 0 until one is seen.</summary>
+        public float From { get; private set; }
+
+        /// <summary>The scale after the last change seen; 0 until one is seen.</summary>
+        public float To { get; private set; }
+
+        /// <summary>The last call returned false only because MaxRewrites rewrites happened within RewriteWindowSeconds.</summary>
+        public bool Capped { get; private set; }
+
+        /// <summary>now is a clock in seconds that never goes back. Returns true when the size state's size should be written now.</summary>
+        public bool Observe(float now, float scale, float width, float height, float stateWidth, float stateHeight)
+        {
+            Capped = false;
+            if (!IsPositiveFinite(scale) || !IsPositiveFinite(width) || !IsPositiveFinite(height)
+                || !IsPositiveFinite(stateWidth) || !IsPositiveFinite(stateHeight))
+            {
+                return false;
+            }
+
+            if (!_hasScale)
+            {
+                _hasScale = true;
+                _scale = scale;
+                return false;
+            }
+
+            if (scale != _scale)
+            {
+                From = _scale;
+                To = scale;
+                _scale = scale;
+                _hasChange = true;
+                _changedAt = now;
+            }
+
+            if (_hasChange && now - _changedAt > PendingSeconds)
+            {
+                _hasChange = false;
+            }
+
+            if (!_hasChange)
+            {
+                return false;
+            }
+
+            if (Math.Abs(width - stateWidth) <= StateTolerance && Math.Abs(height - stateHeight) <= StateTolerance)
+            {
+                return false;
+            }
+
+            // In double: the size state times the ratio, rounded to float, could fall a hair outside Tolerance.
+            var scaledWidth = (double)stateWidth * To / From;
+            var scaledHeight = (double)stateHeight * To / From;
+            if (Math.Abs(width - scaledWidth) > Tolerance || Math.Abs(height - scaledHeight) > Tolerance)
+            {
+                return false;
+            }
+
+            while (_rewrites.Count > 0 && now - _rewrites.Peek() >= RewriteWindowSeconds)
+            {
+                _rewrites.Dequeue();
+            }
+
+            if (_rewrites.Count >= MaxRewrites)
+            {
+                Capped = true;
+                return false;
+            }
+
+            _rewrites.Enqueue(now);
+            return true;
+        }
+
+        private static bool IsPositiveFinite(float value)
+        {
+            // NaN fails the comparison; -0 is not greater than 0.
+            return value > 0f && !float.IsPositiveInfinity(value);
+        }
+    }
 }

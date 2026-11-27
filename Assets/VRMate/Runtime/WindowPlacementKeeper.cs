@@ -1,6 +1,11 @@
 using System.Collections.Generic;
 using Kirurobo;
 using UnityEngine;
+#if UNITY_STANDALONE_WIN
+using System;
+using System.Diagnostics;
+using Debug = UnityEngine.Debug;
+#endif
 
 namespace VRMate
 {
@@ -16,6 +21,13 @@ namespace VRMate
     /// applies the change is not known in advance. Positions and monitor rectangles both come from
     /// UniWindowController, so they share its coordinates; values from the WinAPI (top-left origin) are not
     /// mixed in.
+    /// The same rewrite happens while the app runs: Unity scales the size of a window dragged onto a monitor
+    /// with another scale by the ratio of the scales, after which the size no longer matches the size state
+    /// and no position would be saved. So the scale of the window's monitor is read every frame, and the
+    /// size state's size is written back when ScaleChangeResize finds the size to be the size state times
+    /// that ratio. A size upstream sets on purpose, such as the whole monitor of the big screen mode, does
+    /// not fit the ratio and is left alone. The scale change is remembered for a while, as the size may
+    /// change some frames after the scale does. Not in the editor: the Game view is not the whole window.
     /// </summary>
     [DisallowMultipleComponent]
     public class WindowPlacementKeeper : MonoBehaviour
@@ -29,6 +41,7 @@ namespace VRMate
         private static WindowPlacementKeeper instance;
 
         private readonly PlacementSaver saver = new PlacementSaver();
+        private readonly ScaleChangeResize scaleChange = new ScaleChangeResize();
         private readonly WarnOnce warnings = new WarnOnce();
         private readonly List<ScreenRect> monitors = new List<ScreenRect>();
 
@@ -39,6 +52,9 @@ namespace VRMate
         private Vector2 targetPosition;
         private float trackingSince;
         private bool sizeEverMatched;
+#if UNITY_STANDALONE_WIN
+        private IntPtr ownWindow;
+#endif
 
         private enum Phase
         {
@@ -88,6 +104,7 @@ namespace VRMate
                     return;
 
                 default:
+                    RewriteSizeAfterScaleChange(settings);
                     var position = controller.windowPosition;
                     if (saver.Tick(Time.unscaledTime, position.x, position.y, SizeMatches(settings)))
                     {
@@ -172,6 +189,78 @@ namespace VRMate
                     return;
             }
         }
+
+        private void RewriteSizeAfterScaleChange(SaveLoadHandler.SettingsData settings)
+        {
+            float scale;
+            if (!TryReadScale(out scale))
+            {
+                return;
+            }
+
+            var size = controller.windowSize;
+            var expected = SizeOf(settings.windowSizeState);
+            if (scaleChange.Observe(Time.unscaledTime, scale, size.x, size.y, expected.x, expected.y))
+            {
+                controller.windowSize = expected;
+                Debug.Log("[VRMate] the window size was rewritten after the scale changed " + scaleChange.From + " -> " + scaleChange.To);
+            }
+            else if (scaleChange.Capped && warnings.ShouldWarn("scale"))
+            {
+                Debug.LogWarning(
+                    "[VRMate] the window size keeps changing with the scale; it is rewritten at most "
+                    + ScaleChangeResize.MaxRewrites + " times in " + ScaleChangeResize.RewriteWindowSeconds + " s");
+            }
+        }
+
+#if UNITY_STANDALONE_WIN
+        // The scale of the monitor the window is on; false in the editor and while the window cannot be found.
+        private bool TryReadScale(out float scale)
+        {
+            scale = 0f;
+            if (Application.isEditor)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (ownWindow == IntPtr.Zero || !WinApi.IsWindow(ownWindow))
+                {
+                    // MainWindowHandle searches the process's windows; it is only asked again when the window changes.
+                    using (var process = Process.GetCurrentProcess())
+                    {
+                        ownWindow = process.MainWindowHandle;
+                    }
+
+                    if (ownWindow == IntPtr.Zero)
+                    {
+                        return false;
+                    }
+                }
+
+                scale = MonitorHelper.GetScaleForWindow(ownWindow);
+                return true;
+            }
+            catch (Exception e)
+            {
+                // Caught so that a failing read leaves the position saving after it running.
+                if (warnings.ShouldWarn("scale read"))
+                {
+                    Debug.LogWarning("[VRMate] cannot read the window's scale; its size is not rewritten after a scale change: " + e.GetType().Name + ": " + e.Message);
+                }
+
+                return false;
+            }
+        }
+#else
+        // Outside Windows there is no monitor scale to read.
+        private bool TryReadScale(out float scale)
+        {
+            scale = 0f;
+            return false;
+        }
+#endif
 
         private bool TryFindTargetPosition(SaveLoadHandler.SettingsData settings, out Vector2 target)
         {
