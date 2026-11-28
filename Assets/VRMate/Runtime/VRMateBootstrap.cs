@@ -23,6 +23,7 @@ namespace VRMate
             root.AddComponent<IdlePlayer>();
             root.AddComponent<WalkPlayer>();
             root.AddComponent<MotionPlayer>();
+            root.AddComponent<PointPlayer>();
             root.AddComponent<LookTarget>();
             root.AddComponent<WindowSitProbe>();
             root.AddComponent<WindowPlacementKeeper>();

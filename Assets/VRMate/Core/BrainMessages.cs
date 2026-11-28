@@ -45,7 +45,8 @@ namespace VRMate
             string motion = null,
             IReadOnlyList<string> problems = null,
             double? motionHoldAt = null,
-            LookTargetKind? look = null)
+            LookTargetKind? look = null,
+            PointTargetKind? point = null)
         {
             Id = id;
             Turn = turn;
@@ -57,6 +58,7 @@ namespace VRMate
             Motion = motion;
             MotionHoldAt = motionHoldAt;
             Look = look;
+            Point = point;
             Problems = problems == null || problems.Count == 0 ? NoProblems : new List<string>(problems).AsReadOnly();
         }
 
@@ -88,7 +90,13 @@ namespace VRMate
         public LookTargetKind? Look { get; }
 
         /// <summary>
-        /// Why an unusable expression, motion or look was dropped; the say itself still plays. Never null.
+        /// What to point at from this say on (Cursor or Window), or null when absent, unusable or dropped
+        /// because the say also has a motion.
+        /// </summary>
+        public PointTargetKind? Point { get; }
+
+        /// <summary>
+        /// Why an unusable expression, motion, look or point was dropped; the say itself still plays. Never null.
         /// Each reason is bounded in length, so it can be used as a warn-once key.
         /// </summary>
         public IReadOnlyList<string> Problems { get; }
@@ -150,6 +158,29 @@ namespace VRMate
         public LookTargetKind Target { get; }
     }
 
+    /// <summary>What the avatar points at with one arm; the avatar turns the name into a screen point.</summary>
+    public enum PointTargetKind
+    {
+        /// <summary>Lowers the arm.</summary>
+        None,
+
+        /// <summary>The mouse cursor.</summary>
+        Cursor,
+
+        /// <summary>The window LookTarget picks: the frontmost visible one other than the avatar's own.</summary>
+        Window,
+    }
+
+    public sealed class PointMessage : BrainMessage
+    {
+        public PointMessage(PointTargetKind target)
+        {
+            Target = target;
+        }
+
+        public PointTargetKind Target { get; }
+    }
+
     /// <summary>Where the brain is in a push-to-talk turn.</summary>
     public enum ListenState
     {
@@ -208,7 +239,7 @@ namespace VRMate
         public string Reason { get; }
 
         /// <summary>
-        /// True for an expression, motion or look message. Its Reason is then bounded in length and names
+        /// True for an expression, motion, look or point message. Its Reason is then bounded in length and names
         /// the value, so it can be used as a warn-once key.
         /// </summary>
         public bool IsCue { get; }

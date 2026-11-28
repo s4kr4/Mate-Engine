@@ -219,6 +219,17 @@ namespace VRMate
                 return;
             }
 
+            var point = message as PointMessage;
+            if (point != null)
+            {
+                if (SpeechPlayer.Instance != null)
+                {
+                    SpeechPlayer.Instance.OnPoint(point.Target);
+                }
+
+                return;
+            }
+
             var listen = message as ListenMessage;
             if (listen != null)
             {

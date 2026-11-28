@@ -151,6 +151,8 @@ namespace VRMate
                     return new MotionStopMessage();
                 case "look":
                     return InterpretLook(obj);
+                case "point":
+                    return InterpretPoint(obj);
                 case "listen":
                     return InterpretListen(obj);
                 case "heard":
@@ -197,10 +199,18 @@ namespace VRMate
             obj.TryGetValue("visemes", out visemesToken);
 
             // An unusable cue is dropped on its own; the sentence is still spoken and shown.
-            var problems = new List<string>(3);
+            var problems = new List<string>(4);
             var expression = ReadSayCue(obj, CueKind.Expression, problems);
             var motion = ReadSayCue(obj, CueKind.Motion, problems);
             var look = ReadSayLook(obj, problems);
+            var point = ReadSayPoint(obj, problems);
+            if (motion != null && point != null)
+            {
+                // Both move the arms. Only a usable motion wins, so a point survives a dropped motion.
+                problems.Add("say: point is dropped because the say also has a motion");
+                point = null;
+            }
+
             double? holdAt = null;
             if (motion != null)
             {
@@ -219,7 +229,83 @@ namespace VRMate
                 }
             }
 
-            return new SayMessage(id, turn, (string)textToken, hasAudio, audio, ReadVisemes(visemesToken), expression, motion, problems, holdAt, look);
+            return new SayMessage(id, turn, (string)textToken, hasAudio, audio, ReadVisemes(visemesToken), expression, motion, problems, holdAt, look, point);
+        }
+
+        /// <summary>
+        /// Absent and null both mean "keep pointing as it points now" in a say. "none" is refused here: the
+        /// brain lowers the arm with a standalone point message at the end of the turn.
+        /// </summary>
+        private static PointTargetKind? ReadSayPoint(JObject obj, List<string> problems)
+        {
+            JToken token;
+            if (!obj.TryGetValue("point", out token) || token.Type == JTokenType.Null)
+            {
+                return null;
+            }
+
+            PointTargetKind target;
+            string problem;
+            if (!TryReadPointTarget(token, "say: point", false, out target, out problem))
+            {
+                problems.Add(problem);
+                return null;
+            }
+
+            return target;
+        }
+
+        private static BrainMessage InterpretPoint(JObject obj)
+        {
+            const string where = "point: target";
+            JToken token;
+            if (!obj.TryGetValue("target", out token) || token.Type == JTokenType.Null)
+            {
+                return new InvalidMessage(null, where + " is missing", isCue: true);
+            }
+
+            PointTargetKind target;
+            string problem;
+            if (!TryReadPointTarget(token, where, true, out target, out problem))
+            {
+                return new InvalidMessage(null, problem, isCue: true);
+            }
+
+            return new PointMessage(target);
+        }
+
+        /// <summary>Matched like TryReadLookTarget; the problem is bounded in length the same way.</summary>
+        private static bool TryReadPointTarget(JToken token, string where, bool allowNone, out PointTargetKind target, out string problem)
+        {
+            target = PointTargetKind.None;
+            problem = null;
+            if (token.Type != JTokenType.String)
+            {
+                problem = where + " is not a string (" + token.Type + ")";
+                return false;
+            }
+
+            var value = (string)token;
+            switch (value)
+            {
+                case "cursor":
+                    target = PointTargetKind.Cursor;
+                    return true;
+                case "window":
+                    target = PointTargetKind.Window;
+                    return true;
+                case "none":
+                    if (allowNone)
+                    {
+                        target = PointTargetKind.None;
+                        return true;
+                    }
+
+                    break;
+            }
+
+            problem = where + " is not a known target '" + Shorten(value) + "'";
+            return false;
         }
 
         /// <summary>Absent and null both mean "keep looking where it looks now" in a say.</summary>

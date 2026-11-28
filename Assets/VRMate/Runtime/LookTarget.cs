@@ -19,9 +19,10 @@ namespace VRMate
     /// upstream's mouse tracking setting is off; after the last point, the head's own point is written for
     /// LookPoint.ReleaseSeconds so the body eases back instead of jumping (LookPoint.Decide). A target that
     /// was never other than the cursor leaves null written, whatever the setting. The windows are listed at most
-    /// WindowListsPerSecond times a second and only while the avatar looks at a window; only their
-    /// rectangles are kept, never their titles. In the editor, without a VRM 1.0 avatar or without a
-    /// camera, the avatar follows the cursor.
+    /// WindowListsPerSecond times a second and only while the avatar looks or points (PointPlayer, through
+    /// TryGetWindowPoint) at a window; both share that one listing and its schedule. Only their rectangles
+    /// are kept, never their titles. In the editor, without a VRM 1.0 avatar or without a camera, the
+    /// avatar follows the cursor.
     /// </summary>
     // After the components that pose the body in LateUpdate (IdlePlayer -60, WalkPlayer -55, MotionPlayer
     // -50), so the head is read where this frame shows it; before AvatarMouseTracking (LateUpdate, order 0),
@@ -51,6 +52,9 @@ namespace VRMate
         private DesktopRect? window;
         private float nextWindowListTime;
 
+        // Time.frameCount of the last TryGetWindowPoint call; the window is kept while it is recent.
+        private int windowPointFrame = int.MinValue;
+
         public static LookTarget Instance { get; private set; }
 
         public void Set(LookTargetKind value)
@@ -58,11 +62,47 @@ namespace VRMate
             // The listing schedule is kept on purpose: the brain's messages must not be able to list the windows
             // more often than WindowListsPerSecond. A switch to a window waits at most one interval meanwhile.
             target = value;
-            if (value != LookTargetKind.Window)
+            if (!NeedsWindow())
             {
                 // A rectangle from an earlier look may be long out of date by the next look at a window.
                 window = null;
             }
+        }
+
+        /// <summary>
+        /// The center of the window the avatar would look at, in Unity's screen coordinates, listing the windows
+        /// on the same schedule as looking does. False in the editor, before the first listing, without a fitting
+        /// window, or when the avatar's client area or the screen size is unusable. Called every frame it points
+        /// at a window: that keeps the picked window from being dropped while the avatar looks elsewhere.
+        /// </summary>
+        public bool TryGetWindowPoint(out Vector2 point)
+        {
+            point = default(Vector2);
+            windowPointFrame = Time.frameCount;
+
+            var client = ReadClient();
+            if (!client.HasValue)
+            {
+                return false;
+            }
+
+            RefreshWindow();
+            if (!window.HasValue)
+            {
+                return false;
+            }
+
+            // Resolve falls back to the cursor when the client area or the screen size is unusable; a NaN
+            // cursor makes that fallback recognisable, so the arm never points at the cursor by mistake.
+            var nowhere = new ScreenPoint(double.NaN, double.NaN);
+            var resolved = LookPoint.Resolve(LookTargetKind.Window, nowhere, nowhere, window, client, Screen.width, Screen.height);
+            if (double.IsNaN(resolved.X) || double.IsNaN(resolved.Y))
+            {
+                return false;
+            }
+
+            point = new Vector2((float)resolved.X, (float)resolved.Y);
+            return true;
         }
 
         private void Awake()
@@ -81,6 +121,12 @@ namespace VRMate
             if (avatar.Refresh())
             {
                 SetAvatar(avatar.Animator);
+            }
+
+            if (!NeedsWindow())
+            {
+                // Pointing at a window has ended (Set already dropped it for looks).
+                window = null;
             }
 
             Vector3? point = null;
@@ -267,6 +313,15 @@ namespace VRMate
             {
                 candidates.Clear();
             }
+        }
+
+        /// <summary>
+        /// Looking at a window, or pointing at one this frame or the last. The last frame counts because Set runs
+        /// in Update, before PointPlayer asks again in this frame's LateUpdate.
+        /// </summary>
+        private bool NeedsWindow()
+        {
+            return target == LookTargetKind.Window || windowPointFrame >= Time.frameCount - 1;
         }
 
         private void Warn(string key, string message)
