@@ -901,6 +901,16 @@ public class AvatarWindowHandler : MonoBehaviour
     }
     public void ForceExitWindowSitting() { ClearSnapAndHide(); }
 
+    // VRMate: how far below upstream's seat point a world point is on the desktop (px), for WindowSitSeat.
+    public bool TryGetSeatGapPx(Vector3 worldPoint, out float gapPx)
+    {
+        gapPx = 0f;
+        if (snappedHWND == IntPtr.Zero || !seatCalibrated) return false;
+        if (!ComputeSeatDesktop(out _, out float seatY) || !ComputeDesktopFromWorld(worldPoint, out _, out float pointY)) return false;
+        gapPx = pointY - seatY;
+        return true;
+    }
+
     void OnDrawGizmos()
     {
         if (!showProbeGizmo || targetCamera == null) return;

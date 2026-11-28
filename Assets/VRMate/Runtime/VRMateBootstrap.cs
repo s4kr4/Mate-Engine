@@ -26,6 +26,7 @@ namespace VRMate
             root.AddComponent<PointPlayer>();
             root.AddComponent<LookTarget>();
             root.AddComponent<WindowSitProbe>();
+            root.AddComponent<WindowSitSeat>();
             root.AddComponent<WindowPlacementKeeper>();
             root.AddComponent<BrainLauncher>();
             root.AddComponent<BrainLink>();
