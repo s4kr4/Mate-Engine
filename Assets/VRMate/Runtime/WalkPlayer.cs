@@ -173,8 +173,11 @@ namespace VRMate
                 return false;
             }
 
+            // As with a tag's motion: walking moves the window and turns the body, so a pointing arm would
+            // drift off its target.
             var motion = MotionPlayer.Instance;
-            return (motion == null || !motion.IsPlaying) && !IsTyping();
+            var point = PointPlayer.Instance;
+            return (motion == null || !motion.IsPlaying) && (point == null || !point.IsPointing) && !IsTyping();
         }
 
         private bool IsIdle()

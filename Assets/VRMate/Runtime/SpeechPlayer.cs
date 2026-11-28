@@ -85,6 +85,13 @@ namespace VRMate
             RunActions();
         }
 
+        /// <summary>A standalone point message: shown at once, and lowered by motion stop, cancel and disconnect.</summary>
+        public void OnPoint(PointTargetKind target)
+        {
+            sequencer.OnPoint(target);
+            RunActions();
+        }
+
         public void OnCancel()
         {
             sequencer.OnCancel();
@@ -254,6 +261,17 @@ namespace VRMate
                 if (LookTarget.Instance != null)
                 {
                     LookTarget.Instance.Set(setLook.Target);
+                }
+
+                return;
+            }
+
+            var setPoint = action as SetPoint;
+            if (setPoint != null)
+            {
+                if (PointPlayer.Instance != null)
+                {
+                    PointPlayer.Instance.Set(setPoint.Target);
                 }
 
                 return;

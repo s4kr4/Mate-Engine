@@ -9,7 +9,7 @@ namespace VRMate
 {
     /// <summary>
     /// Loads a .vrma into a hidden humanoid whose clip can be sampled, and copies a sampled pose onto
-    /// the avatar. Shared by MotionPlayer (tag motions) and IdlePlayer (own idle).
+    /// the avatar. Shared by MotionPlayer (tag motions), IdlePlayer (own idle), WalkPlayer and PointPlayer.
     /// </summary>
     public static class VrmaClipLoader
     {
@@ -76,6 +76,31 @@ namespace VRMate
             sourcePose.bodyRotation = turn * sourcePose.bodyRotation;
             sourcePose.bodyPosition = turn * sourcePose.bodyPosition;
             Blend(avatarPose, weight, ref targetPose, ref sourcePose);
+        }
+
+        /// <summary>
+        /// As ApplyPose, for the listed muscles only (indices into HumanPose.muscles; any out of range are
+        /// skipped). The other muscles and the body's position and rotation keep the avatar's pose, so the
+        /// rest of the body stays with whatever moves it.
+        /// </summary>
+        public static void ApplyPose(HumanPoseHandler avatarPose, VrmaClip motion, float time, float weight, int[] muscles, ref HumanPose targetPose, ref HumanPose sourcePose)
+        {
+            Sample(motion, time, ref sourcePose);
+            avatarPose.GetHumanPose(ref targetPose);
+
+            var target = targetPose.muscles;
+            var source = sourcePose.muscles;
+            var count = Math.Min(target.Length, source.Length);
+            foreach (var muscle in muscles)
+            {
+                if (muscle >= 0 && muscle < count)
+                {
+                    target[muscle] = Mathf.Lerp(target[muscle], source[muscle], weight);
+                }
+            }
+
+            targetPose.muscles = target;
+            avatarPose.SetHumanPose(ref targetPose);
         }
 
         private static void Sample(VrmaClip motion, float time, ref HumanPose sourcePose)
