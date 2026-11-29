@@ -206,7 +206,7 @@ namespace VRMate
             }
 
             // Being selected is not enough: the chat panel's field stays selected while the panel is closed
-            // (ChatBot.Initialize selects it before the panel was ever opened, and F1 closes the panel around it).
+            // (ChatBot.Initialize selects it before the panel was ever opened, and Esc or a right click closes the panel around it).
             var selected = events.currentSelectedGameObject;
             if (selected == null || !selected.activeInHierarchy)
             {

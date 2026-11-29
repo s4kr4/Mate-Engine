@@ -16,8 +16,14 @@ namespace VRMate.Tests
     /// つまり Update で Attach と Tick を、OnDestroy で Detach を呼び、IVoiceInputView を実装する入れ子クラスが受け取った文を吹き出しと入力欄へそのまま渡すことを確かめる。
     /// 購読の回数・解除・文が変わったときだけ書く判断は VoiceInputDisplay が受け持ち、その振る舞いは VoiceInputDisplayTests で確かめる。
     /// チャット画面を自動で開くこと、つまり返事の文を吹き出しに足す前・heard を吹き出しに足す前・listen を受けたときに ChatPanelAutoOpen へ知らせること、
-    /// IChatPanel を実装する入れ子クラスが menu の activeSelf で開閉を読み SetActive(true) で開くこと、ChatBot が画面を閉じないことを確かめる。
+    /// IChatPanel を実装する入れ子クラスが menu の activeSelf で開閉を読み SetActive(true) で開くこと、
+    /// ChatBot が SetActive(false) を IChatPanel を実装する入れ子クラスの Close の中でだけ呼ぶことを確かめる。
     /// 開くかどうかの判断は ChatPanelAutoOpen が受け持ち、その振る舞いは ChatPanelAutoOpenTests で確かめる。
+    /// Esc でチャット画面を閉じること、つまり ChatBot が IChatPanel を実装する入れ子クラスを渡して ChatPanelCloseKey を作り、
+    /// Update で毎フレーム OnFrame(Input.GetKeyDown(KeyCode.Escape), Input.compositionString) を呼ぶことを確かめる。
+    /// Esc で閉じたフレームの Update は、OnFrame の結果が true なら直後に return し、それより後ろの処理（入力欄のフォーカス・吹き出しの削除）をしないこと、
+    /// false なら後ろの処理を続けること、OnFrame より前の毎フレームの処理は前に置かれたままであることを確かめる。
+    /// 閉じるかどうかの判断は ChatPanelCloseKey が受け持ち、その振る舞いは ChatPanelCloseKeyTests で、Close が menu を閉じることは ChatBotMenuPanelTests で確かめる。
     /// 初期化は Start から Initialize に移り、Initialize は 2 回目以降は何もしないこと、起動時に VRMateBootstrap が部品を作った後で
     /// 非アクティブの ChatBot も探して Initialize を呼ぶこと（画面は開かない）を、VRMateBootstrap.cs のソースでも確かめる。
     /// asmdef から Assembly-CSharp は参照できないので、ソースファイルを読み、コメントと文字列リテラルの中身を除いて調べる。
@@ -48,6 +54,16 @@ namespace VRMate.Tests
         private const string AutoOpenType = "ChatPanelAutoOpen";
 
         private static readonly Regex AutoOpenField = new Regex(@"(?<![\w.])(?:VRMate\s*\.\s*)?ChatPanelAutoOpen\s+@?([A-Za-z_]\w*)\s*[;=]");
+
+        private const string CloseKeyType = "ChatPanelCloseKey";
+
+        private static readonly Regex CloseKeyField = new Regex(@"(?<![\w.])(?:VRMate\s*\.\s*)?ChatPanelCloseKey\s+@?([A-Za-z_]\w*)\s*[;=]");
+
+        // Input.GetKeyDown(KeyCode.Escape)（空白を詰めた形）。名前付き引数も受け付ける
+        private static readonly Regex EscapeDownRead = new Regex(@"^(?:global::)?(?:UnityEngine\.)?Input\.GetKeyDown\((?:@?key:)?(?:global::)?(?:UnityEngine\.)?KeyCode\.Escape\)$");
+
+        // Input.compositionString（空白を詰めた形）
+        private static readonly Regex CompositionStringRead = new Regex(@"^(?:global::)?(?:UnityEngine\.)?Input\.compositionString$");
 
         private static readonly Regex IsConnectedRead = new Regex(@"(?<![\w@])@?IsConnected(?!\w)");
 
@@ -644,6 +660,334 @@ namespace VRMate.Tests
             return result.ToString();
         }
 
+        /// <summary>ChatBot の直下にある、interfaceName を実装する入れ子クラスの名前。ちょうど 1 つでなければテストを失敗させる。</summary>
+        private static string NestedClassName(Span chatBot, string interfaceName)
+        {
+            var declarations = new Regex(@"(?<![\w.])class\s+@?([A-Za-z_]\w*)\s*:([^{;]*)\{").Matches(chatBot.Text).Cast<Match>()
+                .Where(m => Depth(chatBot, chatBot.Start + m.Index) == 0)
+                .Where(m => Regex.IsMatch(m.Groups[2].Value, @"(?<!\w)" + interfaceName + @"(?!\w)"))
+                .ToList();
+            Assert.That(declarations.Count, Is.EqualTo(1), "ChatBot の中に " + interfaceName + " を実装するクラスがちょうど 1 つ見つからない");
+            return declarations[0].Groups[1].Value;
+        }
+
+        /// <summary>
+        /// IChatPanel を実装する入れ子クラスの直下の、引数なしの void Close の本文（式本体なら式。位置はソース全体のもの）。
+        /// IChatPanel.Close の明示的な実装も受け付ける。ちょうど 1 つ無ければ null。
+        /// </summary>
+        private static Span ChatPanelCloseBody(Span panel)
+        {
+            var declaration = new Regex(@"(?<![\w.])void\s+(?:(?:VRMate\s*\.\s*)?IChatPanel\s*\.\s*)?@?Close\s*\(\s*\)\s*(\{|=>)");
+            var matches = declaration.Matches(panel.Text).Cast<Match>().Where(m => Depth(panel, panel.Start + m.Index) == 0).ToList();
+            if (matches.Count != 1)
+            {
+                return null;
+            }
+
+            var marker = matches[0].Groups[1];
+            if (marker.Value == "{")
+            {
+                var body = BlockAt(panel.Text, marker.Index);
+                return new Span(body.Text, panel.Start + body.Start);
+            }
+
+            var expressionStart = marker.Index + marker.Length;
+            var end = panel.Text.IndexOf(';', expressionStart);
+            return end < 0 ? null : new Span(panel.Text.Substring(expressionStart, end + 1 - expressionStart), panel.Start + expressionStart);
+        }
+
+        /// <summary>scope の直下に宣言された ChatPanelCloseKey 型のフィールドの名前。</summary>
+        private static List<string> CloseKeyFieldNames(Span scope)
+        {
+            return CloseKeyField.Matches(scope.Text).Cast<Match>()
+                .Where(m => Depth(scope, scope.Start + m.Index) == 0)
+                .Select(m => m.Groups[1].Value)
+                .ToList();
+        }
+
+        /// <summary>Squash した引数の並び arguments を、( ) { } [ ] の外にある , で分ける。</summary>
+        private static List<string> SplitArguments(string arguments)
+        {
+            var parts = new List<string>();
+            var depth = 0;
+            var start = 0;
+            for (var i = 0; i < arguments.Length; i++)
+            {
+                var c = arguments[i];
+                if (c == '(' || c == '{' || c == '[')
+                {
+                    depth++;
+                }
+                else if (c == ')' || c == '}' || c == ']')
+                {
+                    depth--;
+                }
+                else if (c == ',' && depth == 0)
+                {
+                    parts.Add(arguments.Substring(start, i - start));
+                    start = i + 1;
+                }
+            }
+
+            parts.Add(arguments.Substring(start));
+            return parts;
+        }
+
+        /// <summary>
+        /// 引数の値 argument（Squash 済み）が value に合う式か。
+        /// 値が 1 つの名前なら、同じ本文 body で value に合う式から初期化したローカル変数（bool・string・var）でもよい。
+        /// </summary>
+        private static bool ArgumentReads(string body, string argument, Regex value)
+        {
+            if (value.IsMatch(argument))
+            {
+                return true;
+            }
+
+            var local = Regex.Match(argument, @"^@?([A-Za-z_]\w*)$");
+            if (!local.Success)
+            {
+                return false;
+            }
+
+            var declaration = new Regex(@"(?<![\w.@])(?:bool|string|var) ?@?" + Regex.Escape(local.Groups[1].Value) + @"=([^;]*);");
+            return declaration.Matches(body).Cast<Match>().Any(m => value.IsMatch(m.Groups[1].Value));
+        }
+
+        /// <summary>
+        /// OnFrame の引数の並び arguments（Squash 済み）が、1 つ目（escapeDown）に Input.GetKeyDown(KeyCode.Escape) を、
+        /// 2 つ目（compositionString）に Input.compositionString を渡しているか。名前付き引数は名前で対応させる。
+        /// </summary>
+        private static bool PassesEscapeDownAndCompositionString(string body, string arguments)
+        {
+            var parameterNames = new[] { "escapeDown", "compositionString" };
+            var parts = SplitArguments(arguments);
+            if (parts.Count != parameterNames.Length)
+            {
+                return false;
+            }
+
+            var values = new string[parameterNames.Length];
+            for (var i = 0; i < parts.Count; i++)
+            {
+                var named = Regex.Match(parts[i], @"^@?([A-Za-z_]\w*):(?!:)(.*)$");
+                var position = named.Success ? System.Array.IndexOf(parameterNames, named.Groups[1].Value) : i;
+                if (position < 0 || values[position] != null)
+                {
+                    return false;
+                }
+
+                values[position] = named.Success ? named.Groups[2].Value : parts[i];
+            }
+
+            return ArgumentReads(body, values[0], EscapeDownRead) && ArgumentReads(body, values[1], CompositionStringRead);
+        }
+
+        /// <summary>
+        /// Squash した本文 body の位置 index から始まる呼び出しが、本文を通るたびに必ず評価される位置にあるか。
+        /// { } の外にある文の先頭、その文が if の条件そのもの（if( か if(! の直後）、ローカル変数の初期化（var 名= ・bool 名=）、捨てる代入（_=）のどれかなら true。
+        /// 条件の中（&amp;&amp; の右辺など）・ラムダの中は、評価されないことがあるので false。
+        /// </summary>
+        private static bool IsEvaluatedOnEveryRun(string body, int index)
+        {
+            var start = index;
+            while (start > 0 && (char.IsLetterOrDigit(body[start - 1]) || body[start - 1] == '_' || body[start - 1] == '.' || body[start - 1] == '?' || body[start - 1] == '@'))
+            {
+                start--;
+            }
+
+            var before = body.Substring(0, start);
+            var statementStart = Regex.Replace(before, @"(?:if\(!?|(?:var|bool) @?[A-Za-z_]\w*=|_=)$", string.Empty);
+            return IsTopLevelStatement(body, statementStart.Length);
+        }
+
+        /// <summary>Squash した本文 body で、onFrame（「フィールド.OnFrame(」）を、必ず評価される位置で、Esc の押下と変換中の文字列を渡して呼んでいるか。</summary>
+        private static bool CallsOnFrameOnEveryRun(string body, Regex onFrame)
+        {
+            return EveryRunOnFrameCall(body, onFrame) != null;
+        }
+
+        /// <summary>CallsOnFrameOnEveryRun が探す呼び出しのうち最初のもの。無ければ null。</summary>
+        private static Match EveryRunOnFrameCall(string body, Regex onFrame)
+        {
+            foreach (Match call in onFrame.Matches(body))
+            {
+                if (!IsEvaluatedOnEveryRun(body, call.Index))
+                {
+                    continue;
+                }
+
+                var open = call.Index + call.Length - 1;
+                var close = Matching(body, open);
+                if (PassesEscapeDownAndCompositionString(body, body.Substring(open + 1, close - open - 1)))
+                {
+                    return call;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Squash した本文 body を、{ } の外にある文に分ける（位置は body の中のもの）。文は ; か、深さが 0 に戻る } で終わる。
+        /// } の直後が ; , . ? なら式の途中（初期化子など）、else・catch・finally なら同じ文の続きとみなす。
+        /// </summary>
+        private static List<Span> TopLevelStatements(string body)
+        {
+            var statements = new List<Span>();
+            var depth = 0;
+            var start = 0;
+            for (var i = 0; i < body.Length; i++)
+            {
+                var c = body[i];
+                if (c == '(' || c == '{' || c == '[')
+                {
+                    depth++;
+                    continue;
+                }
+
+                if (c == ')' || c == ']' || c == '}')
+                {
+                    depth--;
+                }
+
+                var ends = depth == 0 && (c == '}' || c == ';');
+                if (!ends)
+                {
+                    continue;
+                }
+
+                var rest = body.Substring(i + 1);
+                if (c == '}' && Regex.IsMatch(rest, @"^[;,.?]"))
+                {
+                    continue;
+                }
+
+                if (Regex.IsMatch(rest, @"^(?:else|catch|finally)(?!\w)"))
+                {
+                    continue;
+                }
+
+                statements.Add(new Span(body.Substring(start, i + 1 - start), start));
+                start = i + 1;
+            }
+
+            if (start < body.Length)
+            {
+                statements.Add(new Span(body.Substring(start), start));
+            }
+
+            return statements;
+        }
+
+        /// <summary>Update の中で OnFrame の結果を受けて return する形。</summary>
+        private enum CloseReturn
+        {
+            /// <summary>OnFrame の結果で return しない。</summary>
+            None,
+
+            /// <summary>OnFrame が true のとき return する。</summary>
+            WhenClosed,
+
+            /// <summary>OnFrame が false のとき return する。</summary>
+            WhenNotClosed,
+        }
+
+        /// <summary>Update の本文を、OnFrame を呼ぶ文の前・OnFrame を呼んで結果で return する文・その後ろに分けたもの（どれも Squash 済み）。</summary>
+        private sealed class UpdateAroundCloseKey
+        {
+            public UpdateAroundCloseKey(Span chatBot, string update, string before, string closeStatements, CloseReturn closeReturn, string localName, List<string> after)
+            {
+                ChatBot = chatBot;
+                Update = update;
+                Before = before;
+                CloseStatements = closeStatements;
+                Return = closeReturn;
+                LocalName = localName;
+                After = after;
+            }
+
+            public Span ChatBot { get; }
+
+            public string Update { get; }
+
+            /// <summary>OnFrame を呼ぶ文より前の文をつないだもの。</summary>
+            public string Before { get; }
+
+            /// <summary>OnFrame を呼ぶ文（結果をローカル変数に入れ、次の文で return するなら、その 2 文）。</summary>
+            public string CloseStatements { get; }
+
+            public CloseReturn Return { get; }
+
+            /// <summary>OnFrame の結果を入れたローカル変数の名前。入れていなければ null。</summary>
+            public string LocalName { get; }
+
+            /// <summary>CloseStatements より後ろの文。</summary>
+            public List<string> After { get; }
+        }
+
+        /// <summary>
+        /// ChatBot.Update の本文の直下（毎フレーム評価される位置）で、Esc の押下と変換中の文字列を渡して ChatPanelCloseKey の OnFrame を呼ぶ文を探し、
+        /// 本文をその前・その文・その後ろに分ける。見つからなければテストを失敗させる。
+        /// 結果で return する形として、「if(呼び出し)return;」（{return;} でもよい）と、
+        /// 「var|bool 名前=呼び出し;」の直後の文が「if(名前)return;」のものを WhenClosed とし、条件を ! で反転したものを WhenNotClosed とする。
+        /// </summary>
+        private static UpdateAroundCloseKey SplitUpdateAtCloseKey()
+        {
+            var chatBot = ClassBody(ReadSource(), "ChatBot");
+            var fields = CloseKeyFieldNames(chatBot);
+            Assert.That(fields, Is.Not.Empty, "ChatBot に " + CloseKeyType + " 型のフィールドが無い");
+            var update = Squash(FindVoidMethod(chatBot, "Update").Body.Text);
+
+            var call = EveryRunOnFrameCall(update, new Regex(CallOn(fields, "OnFrame")));
+            Assert.That(call, Is.Not.Null, "Update の本文の直下（毎フレーム評価される位置）に「" + fields[0]
+                + ".OnFrame(Input.GetKeyDown(KeyCode.Escape), Input.compositionString)」が無い:\n  " + update);
+            var callText = Regex.Escape(update.Substring(call.Index, Matching(update, call.Index + call.Length - 1) + 1 - call.Index));
+
+            var statements = TopLevelStatements(update);
+            var index = statements.FindIndex(s => call.Index >= s.Start && call.Index < s.Start + s.Text.Length);
+            Assert.That(index, Is.GreaterThanOrEqualTo(0), "OnFrame を呼ぶ文が Update の本文の直下の文に見つからない:\n  " + update);
+
+            const string returns = @"(?:return;|\{return;\})$";
+            var statement = statements[index].Text;
+            var closeReturn = CloseReturn.None;
+            string localName = null;
+            var afterStart = index + 1;
+            if (Regex.IsMatch(statement, @"^if\(" + callText + @"\)" + returns))
+            {
+                closeReturn = CloseReturn.WhenClosed;
+            }
+            else if (Regex.IsMatch(statement, @"^if\(!" + callText + @"\)" + returns))
+            {
+                closeReturn = CloseReturn.WhenNotClosed;
+            }
+            else
+            {
+                var local = Regex.Match(statement, @"^(?:var|bool) @?([A-Za-z_]\w*)=" + callText + ";$");
+                if (local.Success)
+                {
+                    localName = local.Groups[1].Value;
+                    var next = index + 1 < statements.Count ? statements[index + 1].Text : string.Empty;
+                    var name = "@?" + Regex.Escape(localName);
+                    if (Regex.IsMatch(next, @"^if\(" + name + @"\)" + returns))
+                    {
+                        closeReturn = CloseReturn.WhenClosed;
+                        afterStart = index + 2;
+                    }
+                    else if (Regex.IsMatch(next, @"^if\(!" + name + @"\)" + returns))
+                    {
+                        closeReturn = CloseReturn.WhenNotClosed;
+                        afterStart = index + 2;
+                    }
+                }
+            }
+
+            var before = string.Concat(statements.Take(index).Select(s => s.Text));
+            var closeStatements = string.Concat(statements.Skip(index).Take(afterStart - index).Select(s => s.Text));
+            var after = statements.Skip(afterStart).Select(s => s.Text).ToList();
+            return new UpdateAroundCloseKey(chatBot, update, before, closeStatements, closeReturn, localName, after);
+        }
+
         [Test]
         public void OnSpeechTextAppended_DelegatesToReplyBubbleWriter()
         {
@@ -945,16 +1289,160 @@ namespace VRMate.Tests
             Assert.That(SetActiveCalls(body).Any(call => IsTrueArgument(call.Value)), Is.True, "Open の本文に「SetActive(true)」が無い:\n  " + body);
         }
 
-        // ---- 開いた画面は閉じない ----
+        // ---- 画面を閉じるのは IChatPanel の Close だけ ----
 
-        /// <summary>ChatBot は SetActive を true のほかで呼ばない（自動で開いた画面を、時間がたっても閉じない）。</summary>
+        /// <summary>ChatBot が SetActive を true のほかで呼ぶのは、IChatPanel を実装する入れ子クラスの Close の中だけ（自動で開いた画面を、時間がたっても閉じない）。</summary>
         [Test]
-        public void ChatBot_CallsSetActiveOnlyWithTrue()
+        public void ChatBot_CallsSetActiveWithOtherThanTrueOnlyInChatPanelClose()
         {
-            var squashed = Squash(ClassBody(ReadSource(), "ChatBot").Text);
+            var chatBot = ClassBody(ReadSource(), "ChatBot");
+            var close = ChatPanelCloseBody(NestedClassBody(chatBot, "IChatPanel"));
 
-            var others = SetActiveCalls(squashed).Where(call => !IsTrueArgument(call.Value)).Select(call => call.Key).ToList();
-            Assert.That(others, Is.Empty, "ChatBot が SetActive を true のほかで呼んでいる:\n  " + string.Join("\n  ", others));
+            var calls = new Regex(@"(?<![\w@])@?SetActive\s*\(").Matches(chatBot.Text).Cast<Match>().ToList();
+            var others = new List<string>();
+            foreach (var call in calls)
+            {
+                var open = call.Index + call.Length - 1;
+                var end = Matching(chatBot.Text, open);
+                if (IsTrueArgument(Squash(chatBot.Text.Substring(open + 1, end - open - 1))))
+                {
+                    continue;
+                }
+
+                var index = chatBot.Start + call.Index;
+                if (close != null && index >= close.Start && index < close.Start + close.Text.Length)
+                {
+                    continue;
+                }
+
+                var from = System.Math.Max(0, call.Index - 40);
+                others.Add(Squash(chatBot.Text.Substring(from, System.Math.Min(chatBot.Text.Length, end + 10) - from)));
+            }
+
+            Assert.That(calls, Is.Not.Empty, "ChatBot に SetActive の呼び出しが 1 つも無い（Open の SetActive(true) も見つからない）");
+            Assert.That(others, Is.Empty, "ChatBot が IChatPanel の Close のほかで SetActive を true のほかで呼んでいる:\n  " + string.Join("\n  ", others));
+        }
+
+        // ---- Esc でチャット画面を閉じる ----
+
+        /// <summary>
+        /// ChatBot は ChatPanelCloseKey 型のフィールドを持ち、ChatPanelCloseKey を 1 か所でだけ、IChatPanel を実装する入れ子クラスの new を渡して作る
+        /// （その new を代入した変数・フィールドを渡してもよい）。
+        /// </summary>
+        [Test]
+        public void ChatBot_CreatesOneChatPanelCloseKeyWithChatPanel()
+        {
+            var chatBot = ClassBody(ReadSource(), "ChatBot");
+            Assert.That(CloseKeyFieldNames(chatBot), Is.Not.Empty, "ChatBot に " + CloseKeyType + " 型のフィールドが無い");
+            var panelName = Regex.Escape(NestedClassName(chatBot, "IChatPanel"));
+            var squashed = Squash(chatBot.Text);
+
+            var creations = new Regex(@"(?<![\w.@])new (?:VRMate\.)?ChatPanelCloseKey\(").Matches(squashed);
+            Assert.That(creations.Count, Is.EqualTo(1), "ChatBot の中で「new ChatPanelCloseKey(」がちょうど 1 か所ではない（" + creations.Count + " か所）");
+
+            var open = creations[0].Index + creations[0].Length - 1;
+            var argument = squashed.Substring(open + 1, Matching(squashed, open) - open - 1);
+            var value = Regex.Replace(argument, @"^@?panel:(?!:)", string.Empty);
+            var newPanel = new Regex(@"^new @?" + panelName + @"\([^()]*\)$");
+            var name = Regex.Match(value, @"^@?([A-Za-z_]\w*)$");
+            var assignedNewPanel = name.Success && new Regex(@"(?<![\w.@])@?" + Regex.Escape(name.Groups[1].Value) + @"=new @?" + panelName + @"\(").IsMatch(squashed);
+            Assert.That(newPanel.IsMatch(value) || assignedNewPanel, Is.True, "ChatPanelCloseKey に IChatPanel を実装する入れ子クラスの new を渡していない: new ChatPanelCloseKey(" + argument + ")");
+        }
+
+        /// <summary>
+        /// Update は、毎フレーム必ず評価される位置（本文の直下の文・その if の条件・ローカル変数の初期化）で、ChatPanelCloseKey のフィールドの
+        /// OnFrame(Input.GetKeyDown(KeyCode.Escape), Input.compositionString) を呼ぶ。Update の本文の直下で呼ぶ引数なしの補助メソッドの中でもよい。
+        /// </summary>
+        [Test]
+        public void Update_PassesEscapeKeyDownAndCompositionStringToCloseKeyEveryFrame()
+        {
+            var chatBot = ClassBody(ReadSource(), "ChatBot");
+            var fields = CloseKeyFieldNames(chatBot);
+            Assert.That(fields, Is.Not.Empty, "ChatBot に " + CloseKeyType + " 型のフィールドが無い");
+            var update = Squash(FindVoidMethod(chatBot, "Update").Body.Text);
+
+            var onFrame = new Regex(CallOn(fields, "OnFrame"));
+            var called = CallsOnFrameOnEveryRun(update, onFrame) || TopLevelHelperBodies(chatBot, update).Any(helper => CallsOnFrameOnEveryRun(helper, onFrame));
+            Assert.That(called, Is.True, "Update（または Update の直下で呼ぶ補助メソッド）の、毎フレーム評価される位置に「" + fields[0]
+                + ".OnFrame(Input.GetKeyDown(KeyCode.Escape), Input.compositionString)」が無い:\n  " + update);
+        }
+
+        /// <summary>
+        /// Esc で閉じたフレーム（OnFrame が true を返したとき）の Update は、OnFrame を呼んだ直後に return し、それより後ろの文を実行しない
+        /// （閉じたメニューの中の caret を探して入力欄にフォーカスし直さない）。
+        /// 「if(OnFrame(...))return;」「if(OnFrame(...)){return;}」、結果をローカル変数に入れて直後の文で「if(変数)return;」とする形を受け付ける。
+        /// </summary>
+        [Test]
+        public void Update_ReturnsRightAfterOnFrame_WhenChatPanelIsClosed()
+        {
+            var split = SplitUpdateAtCloseKey();
+
+            Assert.That(split.Return, Is.EqualTo(CloseReturn.WhenClosed), "OnFrame が true を返したとき、その直後に return していない:\n  "
+                + split.CloseStatements + "\n（Update の本文）\n  " + split.Update);
+        }
+
+        /// <summary>
+        /// 閉じなかったフレーム（OnFrame が false を返したとき）の Update は、OnFrame より後ろにある入力欄のフォーカス（inputBubble.ActivateInputField）と
+        /// 画面の外に出た吹き出しの削除（chatBubbles.RemoveRange）まで進む。OnFrame の結果を反転して return したり、その前で無条件に return したりしない。
+        /// </summary>
+        [Test]
+        public void Update_ContinuesToFocusInputAndTrimBubbles_WhenChatPanelIsNotClosed()
+        {
+            var split = SplitUpdateAtCloseKey();
+            Assert.That(split.Return, Is.Not.EqualTo(CloseReturn.WhenNotClosed), "OnFrame が false を返したときに return している:\n  " + split.CloseStatements);
+
+            var required = new[]
+            {
+                new KeyValuePair<string, Regex>("inputBubble.ActivateInputField(", new Regex(@"(?<![\w@])@?inputBubble\??\.@?ActivateInputField\(")),
+                new KeyValuePair<string, Regex>("chatBubbles.RemoveRange(", new Regex(@"(?<![\w@])@?chatBubbles\??\.@?RemoveRange\(")),
+            };
+            var after = string.Concat(split.After);
+            foreach (var call in required)
+            {
+                Assert.That(call.Value.IsMatch(after), Is.True, "OnFrame を呼ぶ文より後ろに「" + call.Key + "」が無い:\n  " + after);
+            }
+
+            var last = split.After.FindLastIndex(statement => required.Any(call => call.Value.IsMatch(statement)));
+            var resultRead = split.LocalName == null
+                ? new Regex(@"(?<![\w@])@?OnFrame\(")
+                : new Regex(@"(?<![\w.@])@?" + Regex.Escape(split.LocalName) + @"(?!\w)|(?<![\w@])@?OnFrame\(");
+            foreach (var statement in split.After.Take(last + 1))
+            {
+                Assert.That(Regex.IsMatch(statement, @"^return(?!\w)"), Is.False, "OnFrame を呼ぶ文と「" + required[0].Key + "」「" + required[1].Key
+                    + "」の間で、無条件に return している:\n  " + statement);
+
+                var guard = Regex.Match(statement, @"^if\((.*)\)(?:return;|\{return;\})$");
+                var whenClosed = guard.Success && split.LocalName != null && Regex.IsMatch(guard.Groups[1].Value, @"^@?" + Regex.Escape(split.LocalName) + "$");
+                var readsResult = guard.Success && !whenClosed && resultRead.IsMatch(guard.Groups[1].Value);
+                Assert.That(readsResult, Is.False, "OnFrame を呼ぶ文より後ろで、OnFrame の結果を読んで（true のとき以外に）return している:\n  " + statement);
+            }
+        }
+
+        /// <summary>
+        /// Update の OnFrame を呼ぶ文より前には、毎フレームの処理（RefreshAvatarIfChanged()・SubscribeSpeechPlayer()・音声入力の表示の Attach(BrainLink.Instance)・
+        /// IsConnected を読む式を渡す Tick による接続のプレースホルダーの更新）が、本文の直下の文として置かれている（Esc で閉じたフレームでも実行される）。
+        /// Tick は、そこで呼ぶ引数なしの補助メソッドの本文の直下でもよい。
+        /// </summary>
+        [Test]
+        public void Update_RunsEveryFrameWorkBeforeOnFrame()
+        {
+            var split = SplitUpdateAtCloseKey();
+            var before = split.Before;
+
+            foreach (var name in new[] { "RefreshAvatarIfChanged", "SubscribeSpeechPlayer" })
+            {
+                var called = new Regex(@"(?<![\w.@])@?" + name + @"\(\);").Matches(before).Cast<Match>().Any(call => IsTopLevelStatement(before, call.Index));
+                Assert.That(called, Is.True, "OnFrame を呼ぶ文より前の本文の直下に「" + name + "();」が無い:\n  " + before);
+            }
+
+            var fields = DisplayFieldNames(split.ChatBot);
+            var attach = new Regex(CallOn(fields, "Attach") + @"(?:source:)?(?:VRMate\.)?BrainLink\.Instance\)");
+            var attached = attach.Matches(before).Cast<Match>().Any(call => IsTopLevelStatement(before, call.Index));
+            Assert.That(attached, Is.True, "OnFrame を呼ぶ文より前の本文の直下に「" + fields[0] + ".Attach(BrainLink.Instance)」が無い:\n  " + before);
+
+            var tick = new Regex(CallOn(fields, "Tick"));
+            var ticked = TicksWithConnection(before, tick) || TopLevelHelperBodies(split.ChatBot, before).Any(helper => TicksWithConnection(helper, tick));
+            Assert.That(ticked, Is.True, "OnFrame を呼ぶ文より前（またはそこで呼ぶ補助メソッド）の本文の直下に、IsConnected を読む式を渡す「" + fields[0] + ".Tick(...)」が無い:\n  " + before);
         }
 
         // ---- 起動時に初期化する ----

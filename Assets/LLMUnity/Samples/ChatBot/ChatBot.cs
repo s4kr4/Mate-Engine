@@ -84,6 +84,8 @@ namespace LLMUnitySamples
         private VoiceInputDisplay voiceInput;
         // VRMate: opens the closed chat panel when aruka adds text to a bubble or recording starts.
         private ChatPanelAutoOpen autoOpen;
+        // VRMate: closes the open chat panel on Esc; upstream closes it only with the mouse.
+        private ChatPanelCloseKey closeKey;
         // VRMate: Initialize is called from Start and from VRMateBootstrap at startup; only the first call sets up the bubbles and subscriptions.
         private bool initialized;
 
@@ -147,7 +149,9 @@ namespace LLMUnitySamples
             FindAvatarSmart();
 
             // VRMate: no LLMUnity warm-up or history; input is open as soon as the panel exists.
-            autoOpen = new ChatPanelAutoOpen(new MenuPanel(this));
+            var panel = new MenuPanel(this);
+            autoOpen = new ChatPanelAutoOpen(panel);
+            closeKey = new ChatPanelCloseKey(panel);
             aiReplyWriter = new ReplyBubbleWriter<Bubble>(new AiBubbleView(this));
             voiceInput = new VoiceInputDisplay(inputPlaceholder, new VoiceInputView(this));
             SubscribeSpeechPlayer();
@@ -213,8 +217,9 @@ namespace LLMUnitySamples
         }
 
         // VRMate: the chat panel is the MenuActions menu holding this ChatBot. It is opened the way UISetOnOff opens it,
-        // and it is only ever closed by hand. ChatPanelPlacement clears blockMovement on its menu entries, so the avatar
-        // can still be moved while it is open; the other blocks stay as MenuActions has them.
+        // and closed only by the player: by hand, or with Esc through ChatPanelCloseKey. ChatPanelPlacement clears
+        // blockMovement on its menu entries, so the avatar can still be moved while it is open; the other blocks stay as
+        // MenuActions has them.
         private sealed class MenuPanel : IChatPanel
         {
             private readonly ChatBot owner;
@@ -239,6 +244,13 @@ namespace LLMUnitySamples
                 if (found != null) found.SetActive(true);
             }
 
+            // Closes only the chat menu; the other menus and the closing sound are left as they are.
+            public void Close()
+            {
+                var found = FindMenu();
+                if (found != null) found.SetActive(false);
+            }
+
             // Searched on the first notice rather than in Initialize, and again while not found, since it is not on
             // a per-frame path; a destroyed menu compares equal to null and is searched again too.
             private GameObject FindMenu()
@@ -259,7 +271,7 @@ namespace LLMUnitySamples
 
                 if (warnings.ShouldWarn("menu"))
                 {
-                    Debug.LogWarning("[VRMate] no MenuActions menu holds the chat panel; it is not opened automatically");
+                    Debug.LogWarning("[VRMate] no MenuActions menu holds the chat panel; it is not opened automatically or closed with Esc");
                 }
 
                 return null;
@@ -495,6 +507,10 @@ namespace LLMUnitySamples
             SubscribeSpeechPlayer();
             voiceInput.Attach(BrainLink.Instance);
             UpdateConnectionPlaceholder();
+            // VRMate: upstream closes the chat panel only with the mouse, so Esc closes it too. An Esc while the IME is
+            // composing cancels the composition and does not close it. The rest of this frame is skipped once Close is called:
+            // the input field cannot be focused again, as its caret is in the now inactive menu and cannot be found.
+            if (closeKey.OnFrame(Input.GetKeyDown(KeyCode.Escape), Input.compositionString)) return;
 
             if (!inputBubble.inputFocused() && warmUpDone)
             {
