@@ -82,10 +82,24 @@ namespace LLMUnitySamples
         private ReplyBubbleWriter<Bubble> aiReplyWriter;
         // VRMate: the brain reports push-to-talk; Core subscribes once, shows it in the placeholder and turns heard sentences into player bubbles.
         private VoiceInputDisplay voiceInput;
+        // VRMate: opens the closed chat panel when aruka adds text to a bubble or recording starts.
+        private ChatPanelAutoOpen autoOpen;
+        // VRMate: Initialize is called from Start and from VRMateBootstrap at startup; only the first call sets up the bubbles and subscriptions.
+        private bool initialized;
 
 
         void Start()
         {
+            Initialize();
+        }
+
+        // VRMate: the panel starts inactive and Start waits until it is first opened, so VRMateBootstrap calls this at
+        // startup; replies and heard sentences then reach the bubbles, and open the panel, before it was ever opened.
+        public void Initialize()
+        {
+            if (initialized) return;
+            initialized = true;
+
             avatarAnimator = GetComponent<Animator>();
 
             if (font == null) font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
@@ -133,6 +147,7 @@ namespace LLMUnitySamples
             FindAvatarSmart();
 
             // VRMate: no LLMUnity warm-up or history; input is open as soon as the panel exists.
+            autoOpen = new ChatPanelAutoOpen(new MenuPanel(this));
             aiReplyWriter = new ReplyBubbleWriter<Bubble>(new AiBubbleView(this));
             voiceInput = new VoiceInputDisplay(inputPlaceholder, new VoiceInputView(this));
             SubscribeSpeechPlayer();
@@ -163,6 +178,8 @@ namespace LLMUnitySamples
 
             // One AI bubble per reply; the writer starts a new one when the bubble was trimmed.
             // VRMate: a restarted brain counts turns from the start again, so a reply is the connection and turn together.
+            // Opened first, so that AddBubble sees the panel active and scrolls to the new bubble.
+            autoOpen.OnReply(text);
             aiReplyWriter.Append(connection, turn, text);
         }
 
@@ -188,9 +205,64 @@ namespace LLMUnitySamples
 
             public VoiceInputView(ChatBot owner) { this.owner = owner; }
 
-            public void AddPlayerBubble(string text) { owner.AddBubble(text, true); }
+            public void AddPlayerBubble(string text) { owner.autoOpen.OnHeard(text); owner.AddBubble(text, true); }
 
             public void SetPlaceholder(string text) { owner.inputBubble.SetPlaceHolderText(text); }
+
+            public void OnListen(ListenState state) { owner.autoOpen.OnListen(state); }
+        }
+
+        // VRMate: the chat panel is the MenuActions menu holding this ChatBot. It is opened the way UISetOnOff opens it,
+        // so MenuActions still blocks dragging while it is open, and it is only ever closed by hand.
+        private sealed class MenuPanel : IChatPanel
+        {
+            private readonly ChatBot owner;
+            private readonly WarnOnce warnings = new WarnOnce();
+            private GameObject menu;
+
+            public MenuPanel(ChatBot owner) { this.owner = owner; }
+
+            // A panel that cannot be found counts as open, so it is not opened on every notice.
+            public bool IsOpen
+            {
+                get
+                {
+                    var found = FindMenu();
+                    return found == null || found.activeSelf;
+                }
+            }
+
+            public void Open()
+            {
+                var found = FindMenu();
+                if (found != null) found.SetActive(true);
+            }
+
+            // Searched on the first notice rather than in Initialize, and again while not found, since it is not on
+            // a per-frame path; a destroyed menu compares equal to null and is searched again too.
+            private GameObject FindMenu()
+            {
+                if (menu != null) return menu;
+
+                foreach (var actions in GameObject.FindObjectsByType<MenuActions>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                {
+                    foreach (var entry in actions.menuEntries)
+                    {
+                        if (entry != null && entry.menu != null && owner.transform.IsChildOf(entry.menu.transform))
+                        {
+                            menu = entry.menu;
+                            return menu;
+                        }
+                    }
+                }
+
+                if (warnings.ShouldWarn("menu"))
+                {
+                    Debug.LogWarning("[VRMate] no MenuActions menu holds the chat panel; it is not opened automatically");
+                }
+
+                return null;
+            }
         }
 
         // VRMate: Core writes the placeholder only when its text changes, so this is cheap to call every frame.

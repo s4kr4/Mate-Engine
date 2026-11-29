@@ -22,12 +22,16 @@ namespace VRMate
 
         /// <summary>Replaces the input field's placeholder.</summary>
         void SetPlaceholder(string text);
+
+        /// <summary>Receives each listen state the source sends, as is and as it arrives.</summary>
+        void OnListen(ListenState state);
     }
 
     /// <summary>
     /// Shows voice input from one source: each heard sentence becomes one player bubble as is, and the input field's
-    /// placeholder follows the connection and the last listen state. Attach and Tick are meant to be called every frame;
-    /// the source is subscribed once, and the placeholder is written only when its text changes.
+    /// placeholder follows the connection and the last listen state, which is also passed to the view as it arrives.
+    /// Attach and Tick are meant to be called every frame; the source is subscribed once, and the placeholder is
+    /// written only when its text changes.
     /// Not thread-safe; call from one thread.
     /// </summary>
     public sealed class VoiceInputDisplay
@@ -50,7 +54,7 @@ namespace VRMate
             _view = view ?? throw new ArgumentNullException(nameof(view));
             _placeholder = new InputPlaceholder(connectedText);
             _onHeard = OnHeard;
-            _onListen = _placeholder.OnListen;
+            _onListen = OnListen;
             _onDisconnected = _placeholder.OnDisconnected;
         }
 
@@ -108,6 +112,14 @@ namespace VRMate
         private void OnHeard(string text)
         {
             _view.AddPlayerBubble(text);
+        }
+
+        // Only listens the source sent reach the view; the idle a new source or a disconnect returns to does not,
+        // since nothing started or stopped listening.
+        private void OnListen(ListenState state)
+        {
+            _placeholder.OnListen(state);
+            _view.OnListen(state);
         }
     }
 }

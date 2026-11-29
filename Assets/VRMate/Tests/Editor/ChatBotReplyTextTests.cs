@@ -15,6 +15,11 @@ namespace VRMate.Tests
     /// 音声入力の表示（listen を入力欄のプレースホルダーに、heard をユーザーの吹き出しに）も VoiceInputDisplay に任せていること、
     /// つまり Update で Attach と Tick を、OnDestroy で Detach を呼び、IVoiceInputView を実装する入れ子クラスが受け取った文を吹き出しと入力欄へそのまま渡すことを確かめる。
     /// 購読の回数・解除・文が変わったときだけ書く判断は VoiceInputDisplay が受け持ち、その振る舞いは VoiceInputDisplayTests で確かめる。
+    /// チャット画面を自動で開くこと、つまり返事の文を吹き出しに足す前・heard を吹き出しに足す前・listen を受けたときに ChatPanelAutoOpen へ知らせること、
+    /// IChatPanel を実装する入れ子クラスが menu の activeSelf で開閉を読み SetActive(true) で開くこと、ChatBot が画面を閉じないことを確かめる。
+    /// 開くかどうかの判断は ChatPanelAutoOpen が受け持ち、その振る舞いは ChatPanelAutoOpenTests で確かめる。
+    /// 初期化は Start から Initialize に移り、Initialize は 2 回目以降は何もしないこと、起動時に VRMateBootstrap が部品を作った後で
+    /// 非アクティブの ChatBot も探して Initialize を呼ぶこと（画面は開かない）を、VRMateBootstrap.cs のソースでも確かめる。
     /// asmdef から Assembly-CSharp は参照できないので、ソースファイルを読み、コメントと文字列リテラルの中身を除いて調べる。
     /// 空白・改行・this. の違いは同じ形として扱う。
     /// </summary>
@@ -26,6 +31,11 @@ namespace VRMate.Tests
         // テストからの差し替え用。検査の検出力を ChatBot.cs を書き換えずに確かめるため、別のソースファイルを指せる
         private const string SourceOverrideVariable = "VRMATE_TEST_CHATBOT_SOURCE";
 
+        private const string BootstrapRelativePath = "VRMate/Runtime/VRMateBootstrap.cs";
+
+        // テストからの差し替え用。検査の検出力を VRMateBootstrap.cs を書き換えずに確かめるため、別のソースファイルを指せる
+        private const string BootstrapOverrideVariable = "VRMATE_TEST_BOOTSTRAP_SOURCE";
+
         private static readonly Regex WriterField = new Regex(@"(?<![\w.])ReplyBubbleWriter\s*<\s*Bubble\s*>\s+@?([A-Za-z_]\w*)\s*[;=]");
 
         private const string DisplayType = "VoiceInputDisplay";
@@ -34,6 +44,10 @@ namespace VRMate.Tests
         private const string NotConnectedText = "頭脳につながっていません";
 
         private static readonly Regex DisplayField = new Regex(@"(?<![\w.])(?:VRMate\s*\.\s*)?VoiceInputDisplay\s+@?([A-Za-z_]\w*)\s*[;=]");
+
+        private const string AutoOpenType = "ChatPanelAutoOpen";
+
+        private static readonly Regex AutoOpenField = new Regex(@"(?<![\w.])(?:VRMate\s*\.\s*)?ChatPanelAutoOpen\s+@?([A-Za-z_]\w*)\s*[;=]");
 
         private static readonly Regex IsConnectedRead = new Regex(@"(?<![\w@])@?IsConnected(?!\w)");
 
@@ -67,21 +81,36 @@ namespace VRMate.Tests
 
         private static string SourcePath()
         {
-            var overridePath = System.Environment.GetEnvironmentVariable(SourceOverrideVariable);
-            return string.IsNullOrEmpty(overridePath) ? Path.Combine(Application.dataPath, RelativePath) : overridePath;
+            return PathFor(SourceOverrideVariable, RelativePath);
         }
 
-        /// <summary>ソースを読み、コメントを除き、文字列・文字リテラルの中身を _ に置き換えたもの（位置はそのまま）を返す。</summary>
+        private static string PathFor(string overrideVariable, string relativePath)
+        {
+            var overridePath = System.Environment.GetEnvironmentVariable(overrideVariable);
+            return string.IsNullOrEmpty(overridePath) ? Path.Combine(Application.dataPath, relativePath) : overridePath;
+        }
+
+        /// <summary>ChatBot.cs を読み、コメントを除き、文字列・文字リテラルの中身を _ に置き換えたもの（位置はそのまま）を返す。</summary>
         private static string ReadSource()
         {
-            var path = SourcePath();
-            Assert.That(File.Exists(path), Is.True, "ChatBot.cs が見つからない: " + path);
+            return ReadCode(SourcePath(), "ChatBot.cs", "ChatBot");
+        }
+
+        /// <summary>VRMateBootstrap.cs を ReadSource と同じ形で読む。</summary>
+        private static string ReadBootstrapSource()
+        {
+            return ReadCode(PathFor(BootstrapOverrideVariable, BootstrapRelativePath), "VRMateBootstrap.cs", "VRMateBootstrap");
+        }
+
+        private static string ReadCode(string path, string fileName, string className)
+        {
+            Assert.That(File.Exists(path), Is.True, fileName + " が見つからない: " + path);
 
             var source = File.ReadAllText(path);
-            Assert.That(source, Is.Not.Empty, "ChatBot.cs が空: " + path);
+            Assert.That(source, Is.Not.Empty, fileName + " が空: " + path);
 
             var code = MaskCommentsAndLiterals(source);
-            Assert.That(Regex.IsMatch(code, @"(?<![\w.])class\s+ChatBot\b"), Is.True, "ChatBot.cs に ChatBot クラスが無い: " + path);
+            Assert.That(Regex.IsMatch(code, @"(?<![\w.])class\s+" + className + @"\b"), Is.True, fileName + " に " + className + " クラスが無い: " + path);
             return code;
         }
 
@@ -408,15 +437,189 @@ namespace VRMate.Tests
         /// <summary>ChatBot の直下にある、IVoiceInputView を実装する入れ子クラスの本文。ちょうど 1 つでなければテストを失敗させる。クラス名は問わない。</summary>
         private static Span VoiceInputViewBody(Span chatBot)
         {
+            return NestedClassBody(chatBot, "IVoiceInputView");
+        }
+
+        /// <summary>ChatBot の直下にある、interfaceName を実装する入れ子クラスの本文。ちょうど 1 つでなければテストを失敗させる。クラス名は問わない。</summary>
+        private static Span NestedClassBody(Span chatBot, string interfaceName)
+        {
             var declarations = new Regex(@"(?<![\w.])class\s+@?[A-Za-z_]\w*\s*:([^{;]*)\{").Matches(chatBot.Text).Cast<Match>()
                 .Where(m => Depth(chatBot, chatBot.Start + m.Index) == 0)
-                .Where(m => Regex.IsMatch(m.Groups[1].Value, @"(?<!\w)IVoiceInputView(?!\w)"))
+                .Where(m => Regex.IsMatch(m.Groups[1].Value, @"(?<!\w)" + interfaceName + @"(?!\w)"))
                 .ToList();
-            Assert.That(declarations.Count, Is.EqualTo(1), "ChatBot の中に IVoiceInputView を実装するクラスがちょうど 1 つ見つからない");
+            Assert.That(declarations.Count, Is.EqualTo(1), "ChatBot の中に " + interfaceName + " を実装するクラスがちょうど 1 つ見つからない");
 
             var open = declarations[0].Index + declarations[0].Length - 1;
             var body = BlockAt(chatBot.Text, open);
             return new Span(body.Text, chatBot.Start + body.Start);
+        }
+
+        /// <summary>scope の直下に宣言された ChatPanelAutoOpen 型のフィールドの名前。</summary>
+        private static List<string> AutoOpenFieldNames(Span scope)
+        {
+            return AutoOpenField.Matches(scope.Text).Cast<Match>()
+                .Where(m => Depth(scope, scope.Start + m.Index) == 0)
+                .Select(m => m.Groups[1].Value)
+                .ToList();
+        }
+
+        /// <summary>
+        /// ChatBot の直下と入れ子の view の直下に宣言された ChatPanelAutoOpen 型のフィールドの名前。1 つも無ければテストを失敗させる。
+        /// view は自分のフィールドに持っても、ChatBot のフィールドを owner 経由で読んでもよい。
+        /// </summary>
+        private static List<string> AutoOpenFieldNames(Span chatBot, Span view)
+        {
+            var names = AutoOpenFieldNames(chatBot).Concat(AutoOpenFieldNames(view)).Distinct().ToList();
+            Assert.That(names, Is.Not.Empty, "ChatBot にも入れ子の view にも " + AutoOpenType + " 型のフィールドが無い");
+            return names;
+        }
+
+        /// <summary>Squash した本文で、フィールドのどれかを受け手にした「名前.method(」の呼び出しに合う正規表現の文字列。owner.名前 のような受け手の前置きと ?. も受け付ける。</summary>
+        private static string CallOnMember(List<string> fields, string method)
+        {
+            var receivers = string.Join("|", fields.Select(Regex.Escape));
+            return @"(?<![\w@])@?(?:" + receivers + @")\??\.@?" + method + @"\(";
+        }
+
+        /// <summary>Squash した本文 body の位置 index から始まる呼び出しが、受け手の前置き（owner. など）を含めて { } の外にある文の先頭か。</summary>
+        private static bool IsTopLevelCall(string body, int index)
+        {
+            var start = index;
+            while (start > 0 && (char.IsLetterOrDigit(body[start - 1]) || body[start - 1] == '_' || body[start - 1] == '.' || body[start - 1] == '?' || body[start - 1] == '@'))
+            {
+                start--;
+            }
+
+            return IsTopLevelStatement(body, start);
+        }
+
+        /// <summary>Squash した本文 body で、regex に合う呼び出しのうち文の先頭にある最初のものの位置。無ければ -1。</summary>
+        private static int FirstTopLevelCall(string body, Regex regex)
+        {
+            return regex.Matches(body).Cast<Match>().Where(m => IsTopLevelCall(body, m.Index)).Select(m => m.Index).DefaultIfEmpty(-1).First();
+        }
+
+        /// <summary>
+        /// Squash した Initialize の本文から、初期化済みかを確かめる guard を除いた残りの本文。guard が無ければ null。
+        /// guard は本文の最初の文で、次のどちらかの形をとる。どちらも、条件で読む名前のどれかに、残りの本文の直下の文で代入している。
+        /// ・「if(条件)return;」（{return;} でもよい）の後に残りの本文が続く
+        /// ・本文全体が「if(条件){残りの本文}」の 1 文
+        /// </summary>
+        private static string BodyAfterGuard(string body)
+        {
+            if (!body.StartsWith("if("))
+            {
+                return null;
+            }
+
+            var close = Matching(body, 2);
+            var condition = body.Substring(3, close - 3);
+            var rest = body.Substring(close + 1);
+            string remaining;
+            if (rest.StartsWith("return;"))
+            {
+                remaining = rest.Substring("return;".Length);
+            }
+            else if (rest.StartsWith("{return;}"))
+            {
+                remaining = rest.Substring("{return;}".Length);
+            }
+            else if (rest.StartsWith("{") && Matching(rest, 0) == rest.Length - 1)
+            {
+                remaining = rest.Substring(1, rest.Length - 2);
+            }
+            else
+            {
+                return null;
+            }
+
+            var names = Regex.Matches(condition, @"(?<![\w.@])@?([A-Za-z_]\w*)(?![\w(])").Cast<Match>()
+                .Select(m => m.Groups[1].Value)
+                .Where(name => name != "null" && name != "true" && name != "false")
+                .Distinct();
+            foreach (var name in names)
+            {
+                var assignment = new Regex(@"(?<![\w.@])@?" + Regex.Escape(name) + @"=(?!=)");
+                if (assignment.Matches(remaining).Cast<Match>().Any(m => IsTopLevelStatement(remaining, m.Index)))
+                {
+                    return remaining;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>ChatBot の直下の Initialize の宣言。ちょうど 1 つでなければテストを失敗させる。修飾子の並びとパラメーターの並びを返す。</summary>
+        private static KeyValuePair<string, string> InitializeDeclaration(Span chatBot)
+        {
+            var declarations = new Regex(@"(?<![\w.@])((?:[A-Za-z_]\w*\s+)*)void\s+@?Initialize\s*\(([^()]*)\)").Matches(chatBot.Text).Cast<Match>()
+                .Where(m => Depth(chatBot, chatBot.Start + m.Index) == 0)
+                .ToList();
+            Assert.That(declarations.Count, Is.EqualTo(1), "ChatBot に void Initialize の宣言がちょうど 1 つ見つからない");
+            return new KeyValuePair<string, string>(declarations[0].Groups[1].Value, declarations[0].Groups[2].Value.Trim());
+        }
+
+        /// <summary>Squash したコード code が、非アクティブも含めて ChatBot を探し、見つけたものの Initialize() をその後で呼んでいるか。</summary>
+        private static bool FindsInactiveChatBotAndInitializes(string code)
+        {
+            var find = new Regex(@"(?<![\w@])Find(?:FirstObject|AnyObject|Objects)ByType<(?:LLMUnitySamples\.)?ChatBot>\(");
+            foreach (Match call in find.Matches(code))
+            {
+                var open = call.Index + call.Length - 1;
+                var close = Matching(code, open);
+                var arguments = code.Substring(open + 1, close - open - 1);
+                if (!Regex.IsMatch(arguments, @"(?<![\w@])(?:UnityEngine\.)?FindObjectsInactive\.Include(?!\w)"))
+                {
+                    continue;
+                }
+
+                if (new Regex(@"\.@?Initialize\(\)").IsMatch(code, close))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Squash した引数 argument が true か（名前付き引数も受け付ける）。</summary>
+        private static bool IsTrueArgument(string argument)
+        {
+            return Regex.IsMatch(argument, @"^(?:@?value:)?true$");
+        }
+
+        /// <summary>Squash したコード code の SetActive( の呼び出しごとの、前後の文脈と引数。</summary>
+        private static List<KeyValuePair<string, string>> SetActiveCalls(string code)
+        {
+            var calls = new List<KeyValuePair<string, string>>();
+            foreach (Match call in new Regex(@"(?<![\w@])@?SetActive\(").Matches(code))
+            {
+                var open = call.Index + call.Length - 1;
+                var close = Matching(code, open);
+                var from = System.Math.Max(0, call.Index - 40);
+                var around = code.Substring(from, System.Math.Min(code.Length, close + 10) - from);
+                calls.Add(new KeyValuePair<string, string>(around, code.Substring(open + 1, close - open - 1)));
+            }
+
+            return calls;
+        }
+
+        /// <summary>IChatPanel を実装する入れ子クラスの直下の bool IsOpen プロパティの本文（get の中身か式本体。Squash 済み）。</summary>
+        private static string IsOpenBody(Span panel)
+        {
+            var declaration = new Regex(@"(?<![\w.])bool\s+(?:(?:VRMate\s*\.\s*)?IChatPanel\s*\.\s*)?@?IsOpen\s*(\{|=>)");
+            var matches = declaration.Matches(panel.Text).Cast<Match>().Where(m => Depth(panel, panel.Start + m.Index) == 0).ToList();
+            Assert.That(matches.Count, Is.EqualTo(1), "IChatPanel を実装するクラスに bool IsOpen の宣言がちょうど 1 つ見つからない");
+
+            var marker = matches[0].Groups[1];
+            if (marker.Value == "{")
+            {
+                return Squash(BlockAt(panel.Text, marker.Index).Text);
+            }
+
+            var end = panel.Text.IndexOf(';', marker.Index);
+            Assert.That(end, Is.GreaterThan(0), "IsOpen の式本体の終わりが見つからない");
+            return Squash(panel.Text.Substring(marker.Index + marker.Length, end + 1 - marker.Index - marker.Length));
         }
 
         /// <summary>入れ子の view の、パラメーターがちょうど 1 つの void メソッド name。パラメーター名と Squash した本文を返す。</summary>
@@ -586,6 +789,232 @@ namespace VRMate.Tests
             var code = ReadSourceKeepingLiterals();
 
             Assert.That(code.Contains(NotConnectedText), Is.False, "ChatBot.cs のコードに「" + NotConnectedText + "」の文がある");
+        }
+
+        // ---- 初期化は Initialize に ----
+
+        /// <summary>ChatBot は、外から呼べる引数なしの public void Initialize() を持つ。</summary>
+        [Test]
+        public void ChatBot_HasPublicParameterlessInitialize()
+        {
+            var declaration = InitializeDeclaration(ClassBody(ReadSource(), "ChatBot"));
+
+            Assert.That(Regex.IsMatch(declaration.Key, @"(?<!\w)public(?!\w)"), Is.True, "Initialize が public ではない: " + declaration.Key.Trim() + " void Initialize(" + declaration.Value + ")");
+            Assert.That(declaration.Value, Is.Empty, "Initialize にパラメーターがある: " + declaration.Value);
+        }
+
+        /// <summary>Start は Initialize() を呼ぶだけで、ほかに何もしない。</summary>
+        [Test]
+        public void Start_OnlyCallsInitialize()
+        {
+            var start = FindVoidMethod(ClassBody(ReadSource(), "ChatBot"), "Start");
+            var body = Squash(start.Body.Text);
+
+            Assert.That(start.ParameterNames, Is.Empty, "Start にパラメーターがある");
+            Assert.That(body, Is.EqualTo("Initialize();"), "Start の本文が「Initialize();」だけではない:\n  " + body);
+        }
+
+        /// <summary>Initialize は、最初の文で初期化済みかを確かめ、2 回目以降の呼び出しでは何もしない（条件で読む名前に、残りの本文で代入している）。</summary>
+        [Test]
+        public void Initialize_DoesNothingFromSecondCall()
+        {
+            var body = Squash(FindVoidMethod(ClassBody(ReadSource(), "ChatBot"), "Initialize").Body.Text);
+
+            Assert.That(BodyAfterGuard(body), Is.Not.Null, "Initialize の最初の文が、残りの本文で代入する名前を条件で読む「if(...)return;」か、本文全体を包む「if(...){...}」ではない:\n  " + body);
+        }
+
+        /// <summary>入力欄（InputBubble）・返事の吹き出しの writer（ReplyBubbleWriter）・音声入力の表示（VoiceInputDisplay）は、ChatBot の中で Initialize の本文の 1 か所でだけ作る。</summary>
+        [TestCase(@"new\s+InputBubble\s*\(", "new InputBubble(")]
+        [TestCase(@"new\s+ReplyBubbleWriter\s*<\s*Bubble\s*>\s*\(", "new ReplyBubbleWriter<Bubble>(")]
+        [TestCase(@"new\s+(?:VRMate\s*\.\s*)?VoiceInputDisplay\s*\(", "new VoiceInputDisplay(")]
+        public void Initialize_IsTheOnlyPlaceThatCreatesBubbleParts(string pattern, string shown)
+        {
+            var chatBot = ClassBody(ReadSource(), "ChatBot");
+            var initialize = FindVoidMethod(chatBot, "Initialize").Body;
+
+            var creations = new Regex(@"(?<![\w.@])" + pattern).Matches(chatBot.Text).Cast<Match>().Select(m => chatBot.Start + m.Index).ToList();
+            Assert.That(creations.Count, Is.EqualTo(1), "ChatBot の中で「" + shown + "」がちょうど 1 か所ではない（" + creations.Count + " か所）");
+            Assert.That(creations[0] >= initialize.Start && creations[0] < initialize.Start + initialize.Text.Length, Is.True, "「" + shown + "」が Initialize の本文の外にある");
+        }
+
+        /// <summary>
+        /// Initialize は、guard の後の本文で SpeechPlayer の TextAppended に OnSpeechTextAppended を購読し（本文の直下で呼ぶ引数なしの補助メソッドの中でもよい）、
+        /// 本文の直下の文で VoiceInputDisplay のフィールドを BrainLink.Instance に Attach する（画面を一度も開いていなくても返事と heard を受け取る）。
+        /// </summary>
+        [Test]
+        public void Initialize_SubscribesSpeechPlayerAndAttachesBrainLink()
+        {
+            var chatBot = ClassBody(ReadSource(), "ChatBot");
+            var fields = DisplayFieldNames(chatBot);
+            var whole = Squash(FindVoidMethod(chatBot, "Initialize").Body.Text);
+            var body = BodyAfterGuard(whole) ?? whole;
+
+            var subscription = new Regex(@"(?<![\w@])@?TextAppended\+=@?OnSpeechTextAppended;");
+            var subscribed = subscription.IsMatch(body) || TopLevelHelperBodies(chatBot, body).Any(helper => subscription.IsMatch(helper));
+            Assert.That(subscribed, Is.True, "Initialize（または Initialize の直下で呼ぶ補助メソッド）に「TextAppended += OnSpeechTextAppended」が無い:\n  " + body);
+
+            var attach = new Regex(CallOn(fields, "Attach") + @"(?:source:)?(?:VRMate\.)?BrainLink\.Instance\)");
+            var attached = attach.Matches(body).Cast<Match>().Any(call => IsTopLevelStatement(body, call.Index));
+            Assert.That(attached, Is.True, "Initialize の本文の直下（条件の中でない文）に「" + fields[0] + ".Attach(BrainLink.Instance)」が無い:\n  " + body);
+        }
+
+        // ---- チャット画面を自動で開く ----
+
+        /// <summary>ChatBot は ChatPanelAutoOpen 型のフィールドを持ち、ChatPanelAutoOpen を 1 か所でだけ作る。</summary>
+        [Test]
+        public void ChatBot_HoldsOneChatPanelAutoOpen()
+        {
+            var chatBot = ClassBody(ReadSource(), "ChatBot");
+
+            Assert.That(AutoOpenFieldNames(chatBot), Is.Not.Empty, "ChatBot に " + AutoOpenType + " 型のフィールドが無い");
+            var creations = new Regex(@"(?<![\w.@])new\s+(?:VRMate\s*\.\s*)?ChatPanelAutoOpen\s*\(").Matches(chatBot.Text).Count;
+            Assert.That(creations, Is.EqualTo(1), "ChatBot の中で「new ChatPanelAutoOpen(」がちょうど 1 か所ではない（" + creations + " か所）");
+        }
+
+        /// <summary>返事を受けたとき、OnSpeechTextAppended は本文の直下の文で ChatPanelAutoOpen の OnReply(返事の文) を、ReplyBubbleWriter の Append より前に呼ぶ（画面を開いてから吹き出しに足す）。</summary>
+        [Test]
+        public void OnSpeechTextAppended_CallsOnReplyBeforeAppend()
+        {
+            var chatBot = ClassBody(ReadSource(), "ChatBot");
+            var autoOpens = AutoOpenFieldNames(chatBot);
+            Assert.That(autoOpens, Is.Not.Empty, "ChatBot に " + AutoOpenType + " 型のフィールドが無い");
+            var writers = WriterFieldNames(chatBot);
+            var method = FindVoidMethod(chatBot, "OnSpeechTextAppended");
+            Assert.That(method.ParameterNames.Count, Is.EqualTo(3), "OnSpeechTextAppended のパラメーターが 3 つではない");
+            var body = Squash(method.Body.Text);
+            var text = "@?" + Regex.Escape(method.ParameterNames[2]);
+
+            var onReply = FirstTopLevelCall(body, new Regex(CallOn(autoOpens, "OnReply") + @"(?:text:)?" + text + @"\)"));
+            Assert.That(onReply, Is.GreaterThanOrEqualTo(0), "OnSpeechTextAppended の本文の直下（条件の中でない文）に「" + autoOpens[0] + ".OnReply(" + method.ParameterNames[2] + ")」が無い:\n  " + body);
+
+            var append = new Regex(CallOn(writers, "Append")).Match(body);
+            Assert.That(append.Success, Is.True, "OnSpeechTextAppended の本文に「" + writers[0] + ".Append(」が無い:\n  " + body);
+            Assert.That(onReply, Is.LessThan(append.Index), "OnReply を Append より後に呼んでいる:\n  " + body);
+        }
+
+        /// <summary>IVoiceInputView を実装する ChatBot の入れ子クラスの AddPlayerBubble は、本文の直下の文で受け取った文を ChatPanelAutoOpen の OnHeard に渡してから、AddBubble(文, true) に渡す。</summary>
+        [Test]
+        public void VoiceInputView_AddPlayerBubble_CallsOnHeardBeforeAddBubble()
+        {
+            var chatBot = ClassBody(ReadSource(), "ChatBot");
+            var view = VoiceInputViewBody(chatBot);
+            var autoOpens = AutoOpenFieldNames(chatBot, view);
+            var method = ViewMethod(view, "AddPlayerBubble");
+            var text = "@?" + Regex.Escape(method.Key);
+
+            var onHeard = FirstTopLevelCall(method.Value, new Regex(CallOnMember(autoOpens, "OnHeard") + @"(?:text:)?" + text + @"\)"));
+            Assert.That(onHeard, Is.GreaterThanOrEqualTo(0), "AddPlayerBubble の本文の直下（条件の中でない文）に「" + autoOpens[0] + ".OnHeard(" + method.Key + ")」が無い:\n  " + method.Value);
+
+            var addBubble = new Regex(@"(?<![\w@])@?AddBubble\((?:(?:message:)?" + text + @",(?:isPlayerMessage:)?true|isPlayerMessage:true,message:" + text + @")\)").Match(method.Value);
+            Assert.That(addBubble.Success, Is.True, "AddPlayerBubble の本文に「AddBubble(" + method.Key + ", true)」の呼び出しが無い:\n  " + method.Value);
+            Assert.That(onHeard, Is.LessThan(addBubble.Index), "OnHeard を AddBubble より後に呼んでいる:\n  " + method.Value);
+        }
+
+        /// <summary>IVoiceInputView を実装する ChatBot の入れ子クラスの OnListen は、本文の直下の文で受け取った状態をそのまま ChatPanelAutoOpen の OnListen に渡す。</summary>
+        [Test]
+        public void VoiceInputView_OnListen_PassesStateAsIsToChatPanelAutoOpen()
+        {
+            var chatBot = ClassBody(ReadSource(), "ChatBot");
+            var view = VoiceInputViewBody(chatBot);
+            var autoOpens = AutoOpenFieldNames(chatBot, view);
+            var method = ViewMethod(view, "OnListen");
+
+            var onListen = FirstTopLevelCall(method.Value, new Regex(CallOnMember(autoOpens, "OnListen") + @"(?:state:)?@?" + Regex.Escape(method.Key) + @"\)"));
+            Assert.That(onListen, Is.GreaterThanOrEqualTo(0), "OnListen の本文の直下（条件の中でない文）に「" + autoOpens[0] + ".OnListen(" + method.Key + ")」が無い:\n  " + method.Value);
+        }
+
+        /// <summary>IChatPanel を実装する ChatBot の入れ子クラスの IsOpen は、画面の activeSelf を読む（UISetOnOff の開閉と同じ基準）。</summary>
+        [Test]
+        public void ChatPanel_IsOpen_ReadsActiveSelf()
+        {
+            var panel = NestedClassBody(ClassBody(ReadSource(), "ChatBot"), "IChatPanel");
+            var body = IsOpenBody(panel);
+
+            Assert.That(Regex.IsMatch(body, @"\.@?activeSelf(?!\w)"), Is.True, "IsOpen の本文で activeSelf を読んでいない:\n  " + body);
+        }
+
+        /// <summary>IChatPanel を実装する ChatBot の入れ子クラスの Open は、画面の SetActive(true) を呼ぶ。</summary>
+        [Test]
+        public void ChatPanel_Open_CallsSetActiveTrue()
+        {
+            var panel = NestedClassBody(ClassBody(ReadSource(), "ChatBot"), "IChatPanel");
+            var open = FindVoidMethod(panel, "Open");
+            var body = Squash(open.Body.Text);
+
+            Assert.That(open.ParameterNames, Is.Empty, "Open にパラメーターがある");
+            Assert.That(SetActiveCalls(body).Any(call => IsTrueArgument(call.Value)), Is.True, "Open の本文に「SetActive(true)」が無い:\n  " + body);
+        }
+
+        // ---- 開いた画面は閉じない ----
+
+        /// <summary>ChatBot は SetActive を true のほかで呼ばない（自動で開いた画面を、時間がたっても閉じない）。</summary>
+        [Test]
+        public void ChatBot_CallsSetActiveOnlyWithTrue()
+        {
+            var squashed = Squash(ClassBody(ReadSource(), "ChatBot").Text);
+
+            var others = SetActiveCalls(squashed).Where(call => !IsTrueArgument(call.Value)).Select(call => call.Key).ToList();
+            Assert.That(others, Is.Empty, "ChatBot が SetActive を true のほかで呼んでいる:\n  " + string.Join("\n  ", others));
+        }
+
+        // ---- 起動時に初期化する ----
+
+        /// <summary>
+        /// 起動時の VRMateBootstrap は、AddComponent で SpeechPlayer と BrainLink を足すメソッドの中で、両方を足した後に、非アクティブも含めて ChatBot を探し、
+        /// 見つけたものの Initialize() を呼ぶ（その後で呼ぶ引数なしの補助メソッドの中でもよい）。画面を一度も開いていなくても、最初の返事と heard が吹き出しに入る。
+        /// </summary>
+        [Test]
+        public void Bootstrap_InitializesInactiveChatBotAfterAddingComponents()
+        {
+            var bootstrap = ClassBody(ReadBootstrapSource(), "VRMateBootstrap");
+            var brainLink = new Regex(@"(?<![\w@])AddComponent<(?:VRMate\.)?BrainLink>\(\)");
+            var speechPlayer = new Regex(@"(?<![\w@])AddComponent<(?:VRMate\.)?SpeechPlayer>\(\)");
+
+            var creators = new Regex(@"(?<![\w.])void\s+@?([A-Za-z_]\w*)\s*\(").Matches(bootstrap.Text).Cast<Match>()
+                .Where(m => Depth(bootstrap, bootstrap.Start + m.Index) == 0)
+                .Select(m => m.Groups[1].Value)
+                .Distinct()
+                .Select(name => Squash(FindVoidMethod(bootstrap, name).Body.Text))
+                .Where(body => brainLink.IsMatch(body))
+                .ToList();
+            Assert.That(creators.Count, Is.EqualTo(1), "VRMateBootstrap に AddComponent<BrainLink>() を呼ぶメソッドがちょうど 1 つ見つからない");
+
+            var body = creators[0];
+            var lastSpeechPlayer = speechPlayer.Matches(body).Cast<Match>().Select(m => m.Index + m.Length).DefaultIfEmpty(-1).Max();
+            Assert.That(lastSpeechPlayer, Is.GreaterThanOrEqualTo(0), "AddComponent<BrainLink>() と同じメソッドに AddComponent<SpeechPlayer>() が無い:\n  " + body);
+            var after = System.Math.Max(lastSpeechPlayer, brainLink.Matches(body).Cast<Match>().Select(m => m.Index + m.Length).Max());
+
+            var tail = body.Substring(after);
+            var initializes = FindsInactiveChatBotAndInitializes(tail);
+            foreach (Match call in new Regex(@"(?<![\w.@])@?([A-Za-z_]\w*)\(\)").Matches(body))
+            {
+                if (initializes)
+                {
+                    break;
+                }
+
+                if (call.Index < after || !IsTopLevelStatement(body, call.Index))
+                {
+                    continue;
+                }
+
+                var helpers = new Regex(@"(?<![\w.])void\s+@?" + call.Groups[1].Value + @"\s*\(\s*\)\s*(\{|=>)").Matches(bootstrap.Text).Cast<Match>()
+                    .Where(m => Depth(bootstrap, bootstrap.Start + m.Index) == 0)
+                    .ToList();
+                initializes = helpers.Count == 1 && FindsInactiveChatBotAndInitializes(Squash(FindVoidMethod(bootstrap, call.Groups[1].Value).Body.Text));
+            }
+
+            Assert.That(initializes, Is.True, "AddComponent<SpeechPlayer>() と AddComponent<BrainLink>() の後に、FindObjectsInactive.Include で ChatBot を探して Initialize() を呼ぶ処理が無い:\n  " + tail);
+        }
+
+        /// <summary>VRMateBootstrap は SetActive を呼ばない（起動時の初期化では画面を開かない）。</summary>
+        [Test]
+        public void Bootstrap_DoesNotOpenChatPanel()
+        {
+            var squashed = Squash(ReadBootstrapSource());
+
+            var calls = SetActiveCalls(squashed).Select(call => call.Key).ToList();
+            Assert.That(calls, Is.Empty, "VRMateBootstrap が SetActive を呼んでいる:\n  " + string.Join("\n  ", calls));
         }
     }
 }
