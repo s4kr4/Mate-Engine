@@ -17,7 +17,7 @@ namespace VRMate.Tests
     /// WalkPlayer（Assembly-CSharp）が「入力中」とみなして歩くのを止める判定（IsTyping）を確かめる。
     /// 入力中は、EventSystem の選択中の GameObject が画面に出ていて（activeInHierarchy）、その InputField か TMP_InputField に
     /// フォーカスがある（isFocused）ときだけ成り立つ。閉じた（非アクティブの）入力欄が選択中のまま残っていても入力中ではない。
-    /// 起動時の初期化（非アクティブのまま入力欄を Select する）と、F1 でチャット画面を閉じた後の両方でこの形になる。
+    /// 起動時の初期化（非アクティブのまま入力欄を Select する）と、Esc や右クリックでチャット画面を閉じた後の両方でこの形になる。
     /// asmdef から Assembly-CSharp は参照できないので、型は名前で取り、IsTyping は反射で呼ぶ。
     /// EditMode では EventSystem の OnEnable が動かず EventSystem.current に登録されないので、登録先の一覧に反射で入れ、
     /// 入力欄のフォーカスも LateUpdate が動かないので、isFocused が返す欄に反射で書く。どちらも書いた後に公開 API で読み返して確かめる。
@@ -104,7 +104,7 @@ namespace VRMate.Tests
             Assert.That(IsTyping(), Is.False, Describe(field));
         }
 
-        /// <summary>入力中にチャット画面を F1 で閉じ（親を非アクティブにし）、入力欄が選択中のまま残っても、入力中ではない。</summary>
+        /// <summary>入力中にチャット画面を Esc や右クリックで閉じ（親を非アクティブにし）、入力欄が選択中のまま残っても、入力中ではない。</summary>
         [TestCase(typeof(InputField))]
         [TestCase(typeof(TMP_InputField))]
         public void PanelClosedWhileTyping_IsNotTyping(Type fieldType)

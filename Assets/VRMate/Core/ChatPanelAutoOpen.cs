@@ -3,7 +3,8 @@ using System;
 namespace VRMate
 {
     /// <summary>
-    /// The chat panel as far as opening it goes. There is no way to close it: the player closes it by hand.
+    /// The chat panel as far as opening and closing it goes. It is never closed automatically: only the player closes
+    /// it, by hand or with Esc through ChatPanelCloseKey.
     /// </summary>
     public interface IChatPanel
     {
@@ -11,6 +12,8 @@ namespace VRMate
         bool IsOpen { get; }
 
         void Open();
+
+        void Close();
     }
 
     /// <summary>
