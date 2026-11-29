@@ -213,7 +213,8 @@ namespace LLMUnitySamples
         }
 
         // VRMate: the chat panel is the MenuActions menu holding this ChatBot. It is opened the way UISetOnOff opens it,
-        // so MenuActions still blocks dragging while it is open, and it is only ever closed by hand.
+        // and it is only ever closed by hand. ChatPanelPlacement clears blockMovement on its menu entries, so the avatar
+        // can still be moved while it is open; the other blocks stay as MenuActions has them.
         private sealed class MenuPanel : IChatPanel
         {
             private readonly ChatBot owner;

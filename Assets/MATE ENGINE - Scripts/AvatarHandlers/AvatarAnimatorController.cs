@@ -143,7 +143,9 @@ public class AvatarAnimatorController : MonoBehaviour
             if (isDancing) SetDancing(false);
             return;
         }
-        if (Input.GetMouseButtonDown(0))
+        // VRMate: the chat panel no longer blocks movement while open, so while it is open the drag pose only starts on
+        // the avatar's body; a click anywhere else (the input field, the bubbles however they are drawn) is the chat's.
+        if (Input.GetMouseButtonDown(0) && VRMate.ChatPanelPlacement.AllowsMoveAt(Input.mousePosition))
         {
             SetDragging(true);
             mouseHeld = true;

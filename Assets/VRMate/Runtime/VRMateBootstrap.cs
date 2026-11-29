@@ -28,6 +28,7 @@ namespace VRMate
             root.AddComponent<LookTarget>();
             root.AddComponent<WindowSitProbe>();
             root.AddComponent<WindowPlacementKeeper>();
+            root.AddComponent<ChatPanelPlacement>();
             root.AddComponent<BrainLauncher>();
             root.AddComponent<BrainLink>();
             InitializeChatBot();
