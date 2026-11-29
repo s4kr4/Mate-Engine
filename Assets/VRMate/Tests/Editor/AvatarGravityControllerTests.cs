@@ -14,9 +14,9 @@ using Object = UnityEngine.Object;
 namespace VRMate.Tests
 {
     /// <summary>
-    /// 本家の AvatarGravityController（Assembly-CSharp）が、窓の移動を揺れものにどう伝えるかを確かめる。
+    /// 本家の AvatarGravityController（Assembly-CSharp）が、ウィンドウの移動を揺れものにどう伝えるかを確かめる。
     /// asmdef から Assembly-CSharp は参照できないので、型は名前で取り、Start / Update と差し替え口のフィールドは反射で扱う。
-    /// 窓の位置は windowPositionProvider で与える。VRM 1.0 の揺れもののランタイムは本体に差し替え口を持たせず、
+    /// ウィンドウの位置は windowPositionProvider で与える。VRM 1.0 の揺れもののランタイムは本体に差し替え口を持たせず、
     /// UniVRM 自身の保持場所（Vrm10Instance.m_runtime と、その Vrm10Runtime.SpringBone）に偽物を入れて、本番と同じ経路で本体に読ませる。
     /// Vrm10Instance.Runtime は m_runtime が null のときだけ Runtime を作るので、m_runtime は常に埋めておき、
     /// ランタイムが無いフレームは SpringBone を null にして表す。
@@ -33,10 +33,10 @@ namespace VRMate.Tests
 
         private static readonly Type ControllerType = Type.GetType("AvatarGravityController, Assembly-CSharp");
 
-        // 実際の窓の位置（GetWindowRect）とは別の値にして、Start が差し替え口から初期位置を取ることを確かめる
+        // 実際のウィンドウの位置（GetWindowRect）とは別の値にして、Start が差し替え口から初期位置を取ることを確かめる
         private static readonly Vector2Int StartPosition = new Vector2Int(100, 200);
 
-        // フレームごとの窓の位置。止まる・上下左右に 1px・斜め・負の座標・大きな移動を含む
+        // フレームごとのウィンドウの位置。止まる・上下左右に 1px・斜め・負の座標・大きな移動を含む
         private static readonly Vector2Int[] WindowPath =
         {
             new Vector2Int(100, 200), // 止まっている
@@ -388,9 +388,9 @@ namespace VRMate.Tests
         }
 
         /// <summary>
-        /// 窓を StartPosition に置いて Start を呼び、WindowPath の位置ごとに Update を呼ぶ。
+        /// ウィンドウを StartPosition に置いて Start を呼び、WindowPath の位置ごとに Update を呼ぶ。
         /// beforeFrame はフレーム番号を受け取り、Update の前に呼ばれる。
-        /// afterFrame はフレーム番号と、そのフレームの窓の移動量を受け取る。
+        /// afterFrame はフレーム番号と、そのフレームのウィンドウの移動量を受け取る。
         /// Start で渡ったモデル単位の設定は数えない。ランタイムへの想定外の呼び出しは Start の分も残す。
         /// </summary>
         private static void Run(Model model, Action<int, Vector2Int> afterFrame, Action<int> beforeFrame = null)
@@ -410,7 +410,7 @@ namespace VRMate.Tests
             }
         }
 
-        /// <summary>移動量 delta から決まる力。画面の右・下が正の窓座標を、x を反転した向きにして倍率を掛ける。</summary>
+        /// <summary>移動量 delta から決まる力。画面の右・下が正のウィンドウ座標を、x を反転した向きにして倍率を掛ける。</summary>
         private static Vector3 ExpectedForce(Vector2Int delta)
         {
             if (delta == Vector2Int.zero)
@@ -502,7 +502,7 @@ namespace VRMate.Tests
                 AssertJointsAsLoaded(model, frame);
             });
 
-            Assert.That(moved > 0 && stopped > 0, Is.True, "窓が止まったフレームと動いたフレームの両方を通っていない");
+            Assert.That(moved > 0 && stopped > 0, Is.True, "ウィンドウが止まったフレームと動いたフレームの両方を通っていない");
         }
 
         [TestCase("self", "mixed")]
@@ -529,11 +529,11 @@ namespace VRMate.Tests
                 AssertNoUnexpectedRuntimeCalls(model, frame);
             });
 
-            Assert.That(moved > 0 && stopped > 0, Is.True, "窓が止まったフレームと動いたフレームの両方を通っていない");
+            Assert.That(moved > 0 && stopped > 0, Is.True, "ウィンドウが止まったフレームと動いたフレームの両方を通っていない");
             Assert.That(model.Spring.ModelLevels.Count, Is.GreaterThan(0), "ランタイムへ一度も設定が渡っておらず、呼び出しの経路を通っていない");
         }
 
-        // ---- 窓の移動はモデル単位の外力として渡る ----
+        // ---- ウィンドウの移動はモデル単位の外力として渡る ----
 
         [TestCase("self", "mixed")]
         [TestCase("parent", "mixed")]
@@ -629,7 +629,7 @@ namespace VRMate.Tests
                 });
 
             Assert.That(presentStopped > 0 && presentMoved > 0 && absentStopped > 0 && absentMoved > 0, Is.True,
-                "ランタイムの有無と窓の停止・移動の組み合わせを通っていない（有・停止 " + presentStopped + "、有・移動 " + presentMoved
+                "ランタイムの有無とウィンドウの停止・移動の組み合わせを通っていない（有・停止 " + presentStopped + "、有・移動 " + presentMoved
                 + "、無・停止 " + absentStopped + "、無・移動 " + absentMoved + "）");
         }
 
