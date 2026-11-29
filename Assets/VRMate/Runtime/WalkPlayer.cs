@@ -196,7 +196,7 @@ namespace VRMate
             return false;
         }
 
-        /// <summary>An input field has the focus: the window must not move under the text being typed.</summary>
+        /// <summary>An input field on screen has the focus: the window must not move under the text being typed.</summary>
         private static bool IsTyping()
         {
             var events = EventSystem.current;
@@ -205,8 +205,22 @@ namespace VRMate
                 return false;
             }
 
+            // Being selected is not enough: the chat panel's field stays selected while the panel is closed
+            // (ChatBot.Initialize selects it before the panel was ever opened, and F1 closes the panel around it).
             var selected = events.currentSelectedGameObject;
-            return selected != null && (selected.GetComponent<InputField>() != null || selected.GetComponent<TMP_InputField>() != null);
+            if (selected == null || !selected.activeInHierarchy)
+            {
+                return false;
+            }
+
+            var legacy = selected.GetComponent<InputField>();
+            if (legacy != null && legacy.isFocused)
+            {
+                return true;
+            }
+
+            var tmp = selected.GetComponent<TMP_InputField>();
+            return tmp != null && tmp.isFocused;
         }
 
         /// <summary>

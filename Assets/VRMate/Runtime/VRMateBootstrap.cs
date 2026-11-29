@@ -1,3 +1,4 @@
+using LLMUnitySamples;
 using UnityEngine;
 
 namespace VRMate
@@ -29,6 +30,22 @@ namespace VRMate
             root.AddComponent<WindowPlacementKeeper>();
             root.AddComponent<BrainLauncher>();
             root.AddComponent<BrainLink>();
+            InitializeChatBot();
+        }
+
+        /// <summary>
+        /// The chat panel starts inactive, and ChatBot.Start waits until it is first opened. Initialized here, it shows
+        /// replies and heard sentences, and opens itself for them, from the start; the panel stays closed until then.
+        /// Called after SpeechPlayer and BrainLink exist: ChatBot subscribes to their instances, and while the panel is
+        /// closed its Update does not run to subscribe again.
+        /// </summary>
+        private static void InitializeChatBot()
+        {
+            var chatBot = Object.FindFirstObjectByType<ChatBot>(FindObjectsInactive.Include);
+            if (chatBot != null)
+            {
+                chatBot.Initialize();
+            }
         }
     }
 }

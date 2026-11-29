@@ -7,10 +7,10 @@ namespace VRMate.Tests
 {
     /// <summary>
     /// VoiceInputDisplay は、Attach された source にだけ 3 つのイベント（Heard・ListenChanged・Disconnected）を 1 つずつ購読し、
-    /// 受け取った heard 1 つにつき AddPlayerBubble をその文のまま 1 回呼び、
+    /// 受け取った heard 1 つにつき AddPlayerBubble をその文のまま 1 回呼び、受け取った listen 1 つにつき OnListen をその状態のまま 1 回呼び、
     /// Tick のたびに InputPlaceholder.Text(connected) が前回書いた文と違うときだけ SetPlaceholder を呼ぶ。
     /// Attach は毎フレーム呼ばれ、null なら今の購読を保ち、同じ source なら何もせず、別の source なら前の source から解除して listen の状態を idle に戻す。
-    /// 偽の source で購読者の数を数えてイベントを発火し、偽の view で AddPlayerBubble・SetPlaceholder の呼び出しを順に記録して確かめる。
+    /// 偽の source で購読者の数を数えてイベントを発火し、偽の view で AddPlayerBubble・SetPlaceholder・OnListen の呼び出しを順に記録して確かめる。
     /// </summary>
     public class VoiceInputDisplayTests
     {
@@ -25,6 +25,7 @@ namespace VRMate.Tests
         {
             AddPlayerBubble,
             SetPlaceholder,
+            OnListen,
         }
 
         private sealed class Call
@@ -35,17 +36,27 @@ namespace VRMate.Tests
                 Text = text;
             }
 
+            public Call(ListenState state)
+            {
+                Kind = CallKind.OnListen;
+                State = state;
+            }
+
             public CallKind Kind { get; }
 
+            /// <summary>AddPlayerBubble と SetPlaceholder に渡された文。OnListen では null。</summary>
             public string Text { get; }
+
+            /// <summary>OnListen に渡された状態。</summary>
+            public ListenState State { get; }
 
             public override string ToString()
             {
-                return Kind + "(" + Escape(Text) + ")";
+                return Kind + "(" + (Kind == CallKind.OnListen ? State.ToString() : Escape(Text)) + ")";
             }
         }
 
-        /// <summary>AddPlayerBubble と SetPlaceholder の呼び出しを順に記録する view。</summary>
+        /// <summary>AddPlayerBubble・SetPlaceholder・OnListen の呼び出しを順に記録する view。</summary>
         private sealed class RecordingView : IVoiceInputView
         {
             public List<Call> Calls { get; } = new List<Call>();
@@ -60,6 +71,11 @@ namespace VRMate.Tests
                 Calls.Add(new Call(CallKind.SetPlaceholder, text));
             }
 
+            public void OnListen(ListenState state)
+            {
+                Calls.Add(new Call(state));
+            }
+
             public List<string> Bubbles()
             {
                 return Calls.Where(call => call.Kind == CallKind.AddPlayerBubble).Select(call => call.Text).ToList();
@@ -68,6 +84,11 @@ namespace VRMate.Tests
             public List<string> Placeholders()
             {
                 return Calls.Where(call => call.Kind == CallKind.SetPlaceholder).Select(call => call.Text).ToList();
+            }
+
+            public List<ListenState> Listens()
+            {
+                return Calls.Where(call => call.Kind == CallKind.OnListen).Select(call => call.State).ToList();
             }
 
             /// <summary>Clear の後の呼び出しだけを見るために、ここまでの記録を捨てる。</summary>
@@ -660,11 +681,159 @@ namespace VRMate.Tests
             view.Clear();
 
             source.RaiseListen(ListenState.Recording);
-            var beforeTick = view.Describe();
+            var beforeTick = view.Placeholders();
             display.Tick(true);
 
-            Assert.That(beforeTick, Is.EqualTo("（呼び出しなし）"), "listen を受けただけで view を呼んだ");
+            Assert.That(beforeTick, Is.Empty, "listen を受けただけで SetPlaceholder を呼んだ: " + view.Describe());
             Assert.That(view.Placeholders(), Is.EqualTo(new[] { RecordingText }), view.Describe());
+        }
+
+        // ---- listen を view に渡す ----
+
+        /// <summary>Attach した source が listen を送ると、Tick を待たずに、その状態のまま OnListen が 1 回呼ばれる。</summary>
+        [TestCase(ListenState.Idle)]
+        [TestCase(ListenState.Recording)]
+        [TestCase(ListenState.Recognizing)]
+        public void Listen_PassesStateAsIsToView(ListenState state)
+        {
+            var view = new RecordingView();
+            var display = new VoiceInputDisplay(ConnectedText, view);
+            var source = new FakeSource();
+            display.Attach(source);
+
+            source.RaiseListen(state);
+
+            Assert.That(view.Calls.Count, Is.EqualTo(1), "listen 1 つで view の呼び出しが 1 回ではない: " + view.Describe());
+            Assert.That(view.Calls[0].Kind, Is.EqualTo(CallKind.OnListen), view.Describe());
+            Assert.That(view.Calls[0].State, Is.EqualTo(state), "OnListen に渡した状態が listen の状態と違う: " + view.Describe());
+        }
+
+        /// <summary>続けて届いた listen は、同じ状態の繰り返しや飛ばした状態も含めて、届いた順に 1 つずつ OnListen に渡される。</summary>
+        [Test]
+        public void Listen_PassesEachStateInArrivalOrder()
+        {
+            var view = new RecordingView();
+            var display = new VoiceInputDisplay(ConnectedText, view);
+            var source = new FakeSource();
+            display.Attach(source);
+            var states = new[]
+            {
+                ListenState.Recording,
+                ListenState.Recording,
+                ListenState.Recognizing,
+                ListenState.Idle,
+                ListenState.Idle,
+                ListenState.Recognizing,
+                ListenState.Recording,
+                ListenState.Idle,
+            };
+
+            foreach (var state in states)
+            {
+                source.RaiseListen(state);
+            }
+
+            Assert.That(view.Listens(), Is.EqualTo(states), view.Describe());
+            Assert.That(view.Bubbles(), Is.Empty, "listen で AddPlayerBubble を呼んだ: " + view.Describe());
+        }
+
+        /// <summary>listen を view に渡しても、プレースホルダーは今までどおり次の Tick で listen の状態の文になる。</summary>
+        [Test]
+        public void Listen_PassesStateToViewAndStillUpdatesPlaceholderOnTick()
+        {
+            var view = new RecordingView();
+            var display = new VoiceInputDisplay(ConnectedText, view);
+            var source = new FakeSource();
+            display.Attach(source);
+            display.Tick(true);
+
+            source.RaiseListen(ListenState.Recording);
+            display.Tick(true);
+            source.RaiseListen(ListenState.Recognizing);
+            display.Tick(true);
+            source.RaiseListen(ListenState.Idle);
+            display.Tick(true);
+
+            Assert.That(view.Listens(), Is.EqualTo(new[] { ListenState.Recording, ListenState.Recognizing, ListenState.Idle }), view.Describe());
+            Assert.That(view.Placeholders(), Is.EqualTo(new[] { ConnectedText, RecordingText, RecognizingText, ConnectedText }), view.Describe());
+        }
+
+        /// <summary>listen は、Tick の有無や接続の状態に関わらず、届いたときに OnListen に渡される。</summary>
+        [Test]
+        public void Listen_PassesStateToView_RegardlessOfTickAndConnection()
+        {
+            var view = new RecordingView();
+            var display = new VoiceInputDisplay(ConnectedText, view);
+            var source = new FakeSource();
+            display.Attach(source);
+
+            source.RaiseListen(ListenState.Recording);
+            display.Tick(false);
+            source.RaiseListen(ListenState.Recognizing);
+            display.Tick(true);
+            source.RaiseListen(ListenState.Idle);
+
+            Assert.That(view.Listens(), Is.EqualTo(new[] { ListenState.Recording, ListenState.Recognizing, ListenState.Idle }), view.Describe());
+        }
+
+        /// <summary>同じ source に何度 Attach しても、listen 1 つにつき OnListen は 1 回だけ呼ばれる。</summary>
+        [TestCase(1)]
+        [TestCase(2)]
+        [TestCase(60)]
+        public void Attach_SameSourceRepeatedly_PassesEachListenOnce(int times)
+        {
+            var view = new RecordingView();
+            var display = new VoiceInputDisplay(ConnectedText, view);
+            var source = new FakeSource();
+
+            for (var i = 0; i < times; i++)
+            {
+                display.Attach(source);
+                display.Tick(true);
+            }
+
+            source.RaiseListen(ListenState.Recording);
+
+            AssertSubscribedOnce(source);
+            Assert.That(view.Listens(), Is.EqualTo(new[] { ListenState.Recording }), view.Describe());
+        }
+
+        /// <summary>Detach の後は、その source の listen を OnListen に渡さない（後で別の source を Attach しても）。</summary>
+        [Test]
+        public void Detach_DoesNotPassListenFromThatSourceToView()
+        {
+            var view = new RecordingView();
+            var display = new VoiceInputDisplay(ConnectedText, view);
+            var detached = new FakeSource("Detach した source");
+            var current = new FakeSource("今の source");
+            display.Attach(detached);
+            display.Detach();
+
+            detached.RaiseListen(ListenState.Recording);
+            display.Attach(current);
+            detached.RaiseListen(ListenState.Recognizing);
+            current.RaiseListen(ListenState.Idle);
+
+            Assert.That(view.Listens(), Is.EqualTo(new[] { ListenState.Idle }), view.Describe());
+        }
+
+        /// <summary>別の source に Attach した後は、前の source の listen を OnListen に渡さず、新しい source の listen だけを渡す。</summary>
+        [Test]
+        public void Attach_ToAnotherSource_PassesOnlyNewSourceListenToView()
+        {
+            var view = new RecordingView();
+            var display = new VoiceInputDisplay(ConnectedText, view);
+            var previous = new FakeSource("前の source");
+            var next = new FakeSource("新しい source");
+            display.Attach(previous);
+            previous.RaiseListen(ListenState.Recognizing);
+            display.Attach(next);
+
+            previous.RaiseListen(ListenState.Recording);
+            next.RaiseListen(ListenState.Recording);
+
+            Assert.That(view.Listens(), Is.EqualTo(new[] { ListenState.Recognizing, ListenState.Recording }), view.Describe());
+            AssertNotSubscribed(previous);
         }
 
         // ---- つながっていない ----
