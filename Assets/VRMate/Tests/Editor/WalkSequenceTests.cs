@@ -217,7 +217,7 @@ namespace VRMate.Tests
             public bool Started;
         }
 
-        /// <summary>WalkSequence と、Runtime の代わりに体の矩形を StepX だけ横に動かす窓。</summary>
+        /// <summary>WalkSequence と、Runtime の代わりに体の矩形を StepX だけ横に動かすウィンドウ。</summary>
         private sealed class Rig
         {
             public Rig(Func<double> random, IReadOnlyList<ScreenRect> monitors, float x, float width, float y = 300f, float height = 400f)
