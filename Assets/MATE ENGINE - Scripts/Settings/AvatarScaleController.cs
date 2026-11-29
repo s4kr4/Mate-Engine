@@ -73,7 +73,10 @@ public class AvatarScaleController : MonoBehaviour
 
 
         float scroll = Input.mouseScrollDelta.y;
-        if (scroll != 0f)
+        // VRMate: the chat panel no longer blocks movement while open, so while it is open the wheel only scales the
+        // avatar on its body; elsewhere it is left to the chat (scrolling the bubbles). Only the new target is skipped;
+        // a scaling already under way still settles.
+        if (scroll != 0f && VRMate.ChatPanelPlacement.AllowsMoveAt(Input.mousePosition))
         {
             targetSize = Mathf.Clamp(
                 targetSize + scroll * scrollSensitivity,
