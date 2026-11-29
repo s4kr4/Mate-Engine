@@ -32,6 +32,9 @@ namespace VRMate
             root.AddComponent<BrainLauncher>();
             root.AddComponent<BrainLink>();
             InitializeChatBot();
+
+            // After the scene has loaded, so its radial menu buttons exist. Once is enough: the menu reads them each time it opens.
+            ChatRadialButton.ShowWhileTaskbarSitting();
         }
 
         /// <summary>
