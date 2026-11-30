@@ -29,14 +29,19 @@ namespace VRMate
         public string Name { get; }
     }
 
-    /// <summary>One clip to copy onto the avatar this frame: pose = lerp(pose, clip at Time, Weight).</summary>
+    /// <summary>
+    /// One clip to copy onto the avatar this frame: pose = lerp(pose, clip at Time, w), with w = Weight for
+    /// the upper body's muscles (UpperBody) and w = LowerWeight for the other muscles and the body's position
+    /// and rotation.
+    /// </summary>
     public struct IdleLayer
     {
-        internal IdleLayer(long token, float time, float weight)
+        internal IdleLayer(long token, float time, float weight, float lowerWeight)
         {
             Token = token;
             Time = time;
             Weight = weight;
+            LowerWeight = lowerWeight;
         }
 
         public long Token { get; }
@@ -44,8 +49,11 @@ namespace VRMate
         /// <summary>Seconds into the clip, within 0 and its length.</summary>
         public float Time { get; }
 
-        /// <summary>0 to 1.</summary>
+        /// <summary>For the upper body. 0 to 1.</summary>
         public float Weight { get; }
+
+        /// <summary>For the rest of the body; equal to Weight while the reach is Full and settled. 0 to 1.</summary>
+        public float LowerWeight { get; }
     }
 
     /// <summary>
@@ -66,7 +74,12 @@ namespace VRMate
     /// the hold after it), a think clip loops the same way, moved into over TalkFadeSeconds even while held; it is
     /// chosen by name as the talk clip is, with its own remembered name. Talking comes first. When thinking ends
     /// without talking, the order goes on to the normal clip after the one it was at, at once. Without think clips
-    /// thinking changes nothing. Not thread-safe; call from one thread.
+    /// thinking changes nothing. The avatar's state gives a BodyReach each Advance, and the "being idle" factor is
+    /// kept per part of the body: the lower body (and the normal clips' upper body) follows Full, while the talk and
+    /// think clips' upper body follows any reach but None. So while sitting (Upper) only talking and thinking show,
+    /// on the upper body alone, and standing up or sitting down leaves their upper body where it is. With only
+    /// Full and None both factors are the same and every layer's two weights are equal. Not thread-safe; call
+    /// from one thread.
     /// </summary>
     public sealed class IdleSequence
     {
@@ -114,8 +127,10 @@ namespace VRMate
         private IdleClip[] _pendingTalk = NoClips;
         private IdleClip[] _pendingThink = NoClips;
 
-        // How idle the avatar is (p) and how much of the own idle shows over upstream's (s).
+        // How idle the avatar is (p) and how much of the own idle shows over upstream's (s). _idle follows
+        // BodyReach.Full; _reached follows any reach but None and gates only the talk and think clips' upper body.
         private float _idle;
+        private float _reached;
         private float _own;
 
         private bool _talkingNow;
@@ -181,9 +196,10 @@ namespace VRMate
             get { return _normal.Length > 0; }
         }
 
+        // The largest share any layer can have; equal to _idle * _own when only Full and None are given.
         private float Overall
         {
-            get { return _idle * _own; }
+            get { return Math.Max(_idle, _reached) * _own; }
         }
 
         private bool Mixing
@@ -273,12 +289,20 @@ namespace VRMate
             _hold = 0f;
         }
 
+        /// <summary>Advance with idle true as BodyReach.Full and false as BodyReach.None.</summary>
+        public void Advance(float delta, bool idle)
+        {
+            Advance(delta, idle ? BodyReach.Full : BodyReach.None);
+        }
+
         /// <summary>
         /// Moves time by delta seconds (negative or non-finite counts as 0; at most MaxDeltaSeconds).
-        /// idle false fades the own idle out over LeaveIdleSeconds; once it is gone the clips stop where
-        /// they are and continue from there when idle returns.
+        /// Leaving Full fades out what Full alone shows over LeaveIdleSeconds and returning brings it back
+        /// over EnterIdleSeconds; None does the same for the rest. Once reach is None and nothing shows, the
+        /// clips stop where they are and continue from there when reach returns; while sitting (Upper) they
+        /// run as when standing, so talking and thinking move on in the same time.
         /// </summary>
-        public void Advance(float delta, bool idle)
+        public void Advance(float delta, BodyReach reach)
         {
             if (!(delta > 0f) || float.IsInfinity(delta))
             {
@@ -294,8 +318,11 @@ namespace VRMate
             }
 
             var talking = _talkingNow || _hold > 0f;
-            var running = idle || _idle > 0f;
-            _idle = idle ? MoveTowards(_idle, 1f, delta / EnterIdleSeconds) : MoveTowards(_idle, 0f, delta / LeaveIdleSeconds);
+            var full = reach == BodyReach.Full;
+            var reached = reach != BodyReach.None;
+            var running = reached || _reached > 0f;
+            _idle = full ? MoveTowards(_idle, 1f, delta / EnterIdleSeconds) : MoveTowards(_idle, 0f, delta / LeaveIdleSeconds);
+            _reached = reached ? MoveTowards(_reached, 1f, delta / EnterIdleSeconds) : MoveTowards(_reached, 0f, delta / LeaveIdleSeconds);
 
             // Without own normal clips upstream's idle shows, and a talk or think clip alone would swing between the two.
             var target = ClipKind.Normal;
@@ -326,22 +353,39 @@ namespace VRMate
                 throw new ArgumentOutOfRangeException("index");
             }
 
-            var overall = Overall;
+            var lower = _idle * _own;
+            var upper = UpperShare(_current);
             if (_incoming == null)
             {
-                return new IdleLayer(_current.Token, _current.Time, Clamp01(overall));
+                return new IdleLayer(_current.Token, _current.Time, Clamp01(upper), Clamp01(lower));
             }
 
-            var incoming = overall * _mix;
+            var incomingUpper = UpperShare(_incoming);
             if (index == 1)
             {
-                return new IdleLayer(_incoming.Token, _incoming.Time, Clamp01(incoming));
+                return new IdleLayer(_incoming.Token, _incoming.Time, Clamp01(incomingUpper * _mix), Clamp01(lower * _mix));
             }
 
-            // The incoming layer is applied after this one and scales it by (1 - incoming).
-            var rest = 1f - incoming;
-            var weight = rest > 0f ? overall * (1f - _mix) / rest : 0f;
-            return new IdleLayer(_current.Token, _current.Time, Clamp01(weight));
+            return new IdleLayer(_current.Token, _current.Time, Clamp01(OutgoingWeight(upper, incomingUpper)), Clamp01(OutgoingWeight(lower, lower)));
+        }
+
+        /// <summary>
+        /// The share of the upper body a clip has before the cross-fade splits it: normal clips show only at
+        /// Full, talk and think clips at any reach but None. Same as the lower body's _idle * _own at Full or None.
+        /// </summary>
+        private float UpperShare(Playing clip)
+        {
+            return (clip.IsNormal ? _idle : _reached) * _own;
+        }
+
+        /// <summary>
+        /// The outgoing layer's weight that leaves it the share outgoing * (1 - mix) under the incoming layer,
+        /// which is applied after it with weight incoming * mix and scales it by (1 - that).
+        /// </summary>
+        private float OutgoingWeight(float outgoing, float incoming)
+        {
+            var rest = 1f - incoming * _mix;
+            return rest > 0f ? outgoing * (1f - _mix) / rest : 0f;
         }
 
         /// <summary>
