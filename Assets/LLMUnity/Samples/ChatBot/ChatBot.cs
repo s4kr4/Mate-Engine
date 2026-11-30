@@ -166,11 +166,19 @@ namespace LLMUnitySamples
             if (speechPlayer != null || SpeechPlayer.Instance == null) return;
             speechPlayer = SpeechPlayer.Instance;
             speechPlayer.TextAppended += OnSpeechTextAppended;
+            // VRMate: through the event rather than read in Update, so the thinking bubble is added and removed while the
+            // panel is closed too (Update does not run then). Read once here for thinking that started before this.
+            speechPlayer.ThinkingChanged += OnSpeechThinkingChanged;
+            OnSpeechThinkingChanged(speechPlayer.IsThinking);
         }
 
         void OnDestroy()
         {
-            if (speechPlayer != null) speechPlayer.TextAppended -= OnSpeechTextAppended;
+            if (speechPlayer != null)
+            {
+                speechPlayer.TextAppended -= OnSpeechTextAppended;
+                speechPlayer.ThinkingChanged -= OnSpeechThinkingChanged;
+            }
             speechPlayer = null;
             // VRMate: only here, not in OnDisable, so heard sentences still become bubbles while the panel is closed.
             if (voiceInput != null) voiceInput.Detach();
@@ -187,6 +195,13 @@ namespace LLMUnitySamples
             aiReplyWriter.Append(connection, turn, text);
         }
 
+        // VRMate: the writer shows the dots bubble while thinking; thinking alone does not open the panel.
+        void OnSpeechThinkingChanged(bool thinking)
+        {
+            if (inputBubble == null) return;
+            aiReplyWriter.SetThinking(thinking);
+        }
+
         // VRMate: lets the Core writer add, rewrite and check AI bubbles.
         private sealed class AiBubbleView : IReplyBubbleView<Bubble>
         {
@@ -199,6 +214,17 @@ namespace LLMUnitySamples
             public void Set(Bubble bubble, string text) { bubble.SetText(text); owner.layoutDirty = true; }
 
             public bool IsShown(Bubble bubble) { return owner.chatBubbles.Contains(bubble); }
+
+            public void Remove(Bubble bubble)
+            {
+                int index = owner.chatBubbles.IndexOf(bubble);
+                if (index < 0) return;
+                owner.chatBubbles.Remove(bubble);
+                bubble.Destroy();
+                // The off-screen trim pending for the next Update counts by position, so it must not reach one bubble further.
+                if (index <= owner.lastBubbleOutsideFOV) owner.lastBubbleOutsideFOV--;
+                owner.layoutDirty = true;
+            }
         }
 
         // VRMate: lets the Core display add heard sentences as player bubbles and set the placeholder.
@@ -507,6 +533,8 @@ namespace LLMUnitySamples
             SubscribeSpeechPlayer();
             voiceInput.Attach(BrainLink.Instance);
             UpdateConnectionPlaceholder();
+            // VRMate: moves the thinking dots; while the panel is closed they are not seen, so stopping them then is harmless.
+            aiReplyWriter.Tick(Time.deltaTime);
             // VRMate: upstream closes the chat panel only with the mouse, so Esc closes it too. An Esc while the IME is
             // composing cancels the composition and does not close it. The rest of this frame is skipped once Close is called:
             // the input field cannot be focused again, as its caret is in the now inactive menu and cannot be found.

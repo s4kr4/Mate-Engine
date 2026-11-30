@@ -127,7 +127,8 @@ namespace VRMate
 
             var canWalk = CanWalk();
             var speech = SpeechPlayer.Instance;
-            var talking = speech != null && speech.IsTalking;
+            // Thinking counts as talking: a reply is about to be said, so the avatar stops and does not set off.
+            var talking = speech != null && (speech.IsTalking || speech.IsThinking);
             float pixelsPerMeter;
             ScreenRect body;
             Measure(out pixelsPerMeter, out body);

@@ -37,6 +37,7 @@ namespace VRMate.Tests
             Add,
             Set,
             IsShown,
+            Remove,
         }
 
         private sealed class Call
@@ -124,6 +125,12 @@ namespace VRMate.Tests
 
                 Calls.Add(new Call(CallKind.IsShown, bubble, null));
                 return bubble != null && !_hidden.Contains(bubble);
+            }
+
+            public void Remove(FakeBubble bubble)
+            {
+                Calls.Add(new Call(CallKind.Remove, bubble, null));
+                _hidden.Add(bubble);
             }
 
             /// <summary>Add と Set の呼び出しだけを順に返す。</summary>

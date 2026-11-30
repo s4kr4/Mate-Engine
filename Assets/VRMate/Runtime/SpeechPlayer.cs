@@ -26,6 +26,7 @@ namespace VRMate
         private static readonly ExpressionKey KeyOh = ExpressionKey.Oh;
 
         private readonly SpeechSequencer sequencer = new SpeechSequencer();
+        private readonly ThinkingState thinking = new ThinkingState();
         private AudioSource audioSource;
         private AudioClip clip;
         private VisemeTimeline timeline;
@@ -51,6 +52,24 @@ namespace VRMate
         /// Turns restart when the brain reconnects, so one reply is the pair of connection and turn.
         /// </summary>
         public event Action<long, long, string> TextAppended;
+
+        /// <summary>True from the brain's thinking on until off, the start of a say (text-only too), cancel or disconnect.</summary>
+        public bool IsThinking
+        {
+            get { return thinking.IsThinking; }
+        }
+
+        /// <summary>Raised on the main thread only when IsThinking changes, with its new value.</summary>
+        public event Action<bool> ThinkingChanged
+        {
+            add { thinking.Changed += value; }
+            remove { thinking.Changed -= value; }
+        }
+
+        public void OnThinking(bool on)
+        {
+            thinking.OnThinking(on);
+        }
 
         public void OnSay(SayMessage say)
         {
@@ -97,6 +116,7 @@ namespace VRMate
             sequencer.OnCancel();
             RunActions();
             EndIdleTalking();
+            thinking.OnCancel();
         }
 
         public void OnDisconnected()
@@ -104,6 +124,7 @@ namespace VRMate
             sequencer.OnDisconnected();
             RunActions();
             EndIdleTalking();
+            thinking.OnDisconnected();
         }
 
         private void Awake()
@@ -211,13 +232,23 @@ namespace VRMate
                 return;
             }
 
+            // Every say that starts (or is shown without audio) appends its text, so this is where thinking ends.
             var append = action as AppendText;
             if (append != null)
             {
-                var handler = TextAppended;
-                if (handler != null)
+                try
                 {
-                    handler(append.Connection, append.Turn, append.Text);
+                    var handler = TextAppended;
+                    if (handler != null)
+                    {
+                        handler(append.Connection, append.Turn, append.Text);
+                    }
+                }
+                finally
+                {
+                    // After the text, so the thinking bubble becomes this sentence instead of being removed before it
+                    // arrives; and even when a subscriber throws, so thinking does not outlive the reply.
+                    thinking.OnSayStarted();
                 }
 
                 return;
