@@ -237,6 +237,17 @@ namespace VRMate
                 return;
             }
 
+            var thinking = message as ThinkingMessage;
+            if (thinking != null)
+            {
+                if (SpeechPlayer.Instance != null)
+                {
+                    SpeechPlayer.Instance.OnThinking(thinking.IsOn);
+                }
+
+                return;
+            }
+
             var heard = message as HeardMessage;
             if (heard != null)
             {

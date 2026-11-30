@@ -22,7 +22,10 @@ namespace VRMate
 
         public float Length { get; }
 
-        /// <summary>May be null. Only talk clips' names are used: they choose the clip each time talking starts.</summary>
+        /// <summary>
+        /// May be null. Only talk and think clips' names are used: they choose the clip each time talking or thinking
+        /// starts.
+        /// </summary>
         public string Name { get; }
     }
 
@@ -59,7 +62,11 @@ namespace VRMate
     /// bounded rate, so the pose never jumps. A new clip list waits for the order to wrap, so a clip is
     /// never cut short. While held (SetHold true) the normal order does not move on: the normal clip
     /// stops at the point where it would start fading into the next and keeps that pose; talking,
-    /// leaving idle and new lists work as without the hold. Not thread-safe; call from one thread.
+    /// leaving idle and new lists work as without the hold. While thinking (SetThinking true) and not talking (nor in
+    /// the hold after it), a think clip loops the same way, moved into over TalkFadeSeconds even while held; it is
+    /// chosen by name as the talk clip is, with its own remembered name. Talking comes first. When thinking ends
+    /// without talking, the order goes on to the normal clip after the one it was at, at once. Without think clips
+    /// thinking changes nothing. Not thread-safe; call from one thread.
     /// </summary>
     public sealed class IdleSequence
     {
@@ -92,11 +99,20 @@ namespace VRMate
 
         private static readonly IdleClip[] NoClips = new IdleClip[0];
 
+        private enum ClipKind
+        {
+            Normal,
+            Talk,
+            Think,
+        }
+
         private IdleClip[] _normal = NoClips;
         private IdleClip[] _talk = NoClips;
+        private IdleClip[] _think = NoClips;
         private bool _hasPending;
         private IdleClip[] _pendingNormal = NoClips;
         private IdleClip[] _pendingTalk = NoClips;
+        private IdleClip[] _pendingThink = NoClips;
 
         // How idle the avatar is (p) and how much of the own idle shows over upstream's (s).
         private float _idle;
@@ -104,6 +120,7 @@ namespace VRMate
 
         private bool _talkingNow;
         private float _hold;
+        private bool _thinkingNow;
 
         // The walk waits for the boundary or is showing: the normal order must not move on.
         private bool _orderHeld;
@@ -128,6 +145,10 @@ namespace VRMate
         private bool _talkStarted;
         private string _lastTalkName;
 
+        // The same for think clips, remembered apart from the talk clips' name.
+        private bool _thinkStarted;
+        private string _lastThinkName;
+
         // Advance time since the normal list in use became empty (from creation, or from the wrap that
         // emptied it); counted only while it is empty.
         private float _emptyTime;
@@ -151,7 +172,7 @@ namespace VRMate
         /// </summary>
         public bool HeldAtBoundary
         {
-            get { return _orderHeld && _normal.Length > 0 && _current != null && !_current.IsTalk && !Mixing && _current.AtCrossFadeStart; }
+            get { return _orderHeld && _normal.Length > 0 && _current != null && _current.IsNormal && !Mixing && _current.AtCrossFadeStart; }
         }
 
         /// <summary>False while upstream's idle shows (or is coming back) because no normal clip is in use.</summary>
@@ -170,28 +191,38 @@ namespace VRMate
             get { return _incoming != null; }
         }
 
+        /// <summary>SetClips without think clips.</summary>
+        public void SetClips(IReadOnlyList<IdleClip> normal, IReadOnlyList<IdleClip> talk)
+        {
+            SetClips(normal, talk, null);
+        }
+
         /// <summary>
         /// Clips whose length is not positive and finite are dropped; null is empty. Used at once when no
-        /// normal clips are in use; otherwise both lists wait until the order next wraps to the first clip
+        /// normal clips are in use; otherwise all lists wait until the order next wraps to the first clip
         /// (a later call replaces a waiting one).
         /// </summary>
-        public void SetClips(IReadOnlyList<IdleClip> normal, IReadOnlyList<IdleClip> talk)
+        public void SetClips(IReadOnlyList<IdleClip> normal, IReadOnlyList<IdleClip> talk, IReadOnlyList<IdleClip> think)
         {
             var validNormal = Valid(normal);
             var validTalk = Valid(talk);
+            var validThink = Valid(think);
             if (_normal.Length > 0)
             {
                 _hasPending = true;
                 _pendingNormal = validNormal;
                 _pendingTalk = validTalk;
+                _pendingThink = validThink;
                 return;
             }
 
             _hasPending = false;
             _pendingNormal = NoClips;
             _pendingTalk = NoClips;
+            _pendingThink = NoClips;
             _normal = validNormal;
             _talk = validTalk;
+            _think = validThink;
             if (_normal.Length == 0)
             {
                 return;
@@ -221,6 +252,12 @@ namespace VRMate
             }
 
             _talkingNow = talking;
+        }
+
+        /// <summary>Takes effect at the next Advance. Unlike talking, ending has no hold.</summary>
+        public void SetThinking(bool thinking)
+        {
+            _thinkingNow = thinking;
         }
 
         /// <summary>Takes effect at the next Advance. Releasing lets the stopped clip fade into the next one from where it stopped.</summary>
@@ -260,15 +297,24 @@ namespace VRMate
             var running = idle || _idle > 0f;
             _idle = idle ? MoveTowards(_idle, 1f, delta / EnterIdleSeconds) : MoveTowards(_idle, 0f, delta / LeaveIdleSeconds);
 
-            // Without own normal clips upstream's idle shows, and a talk clip alone would swing between the two.
-            var toTalk = talking && _normal.Length > 0 && _talk.Length > 0;
-            Steer(toTalk);
+            // Without own normal clips upstream's idle shows, and a talk or think clip alone would swing between the two.
+            var target = ClipKind.Normal;
+            if (talking && _normal.Length > 0 && _talk.Length > 0)
+            {
+                target = ClipKind.Talk;
+            }
+            else if (!talking && _thinkingNow && _normal.Length > 0 && _think.Length > 0)
+            {
+                target = ClipKind.Think;
+            }
+
+            Steer(target);
             if (running)
             {
                 Tick(delta);
             }
 
-            Settle(toTalk, talking);
+            Settle(target, talking);
             CountEmptyTime(delta);
         }
 
@@ -310,7 +356,8 @@ namespace VRMate
                 return true;
             }
 
-            return Contains(_normal, token) || Contains(_talk, token) || (_hasPending && (Contains(_pendingNormal, token) || Contains(_pendingTalk, token)));
+            return Contains(_normal, token) || Contains(_talk, token) || Contains(_think, token)
+                || (_hasPending && (Contains(_pendingNormal, token) || Contains(_pendingTalk, token) || Contains(_pendingThink, token)));
         }
 
         /// <summary>True once after the order moves to the last normal clip: the caller reads the folders again.</summary>
@@ -325,40 +372,46 @@ namespace VRMate
         /// Points a cross-fade at where it should go now. Going back to the clip that is fading out runs
         /// the fade backwards; any other change finishes the fade (at the new speed) before moving on.
         /// </summary>
-        private void Steer(bool toTalk)
+        private void Steer(ClipKind target)
         {
             if (!Mixing)
             {
                 return;
             }
 
-            if (!toTalk)
-            {
-                if (_reversing)
-                {
-                    // Talking ended again while the return was taken back: the incoming clip is the one to go to.
-                    _reversing = false;
-                    _position = _incoming.Index;
-                }
-
-                _mixRate = 1f / CrossFadeSeconds;
-                return;
-            }
-
-            if (_current.IsTalk && !_incoming.IsTalk)
+            if (target != ClipKind.Normal && _current.Kind == target && _incoming.Kind != target)
             {
                 if (!_reversing)
                 {
                     _reversing = true;
-                    _position = _positionBeforeReturn;
+                    if (_incoming.IsNormal)
+                    {
+                        _position = _positionBeforeReturn;
+                    }
                 }
 
                 _mixRate = 1f / TalkFadeSeconds;
                 return;
             }
 
-            // The talk clip looping into itself keeps its pace; anything else hurries toward the talk clip.
-            _mixRate = _current.IsTalk && _incoming.IsTalk ? 1f / CrossFadeSeconds : 1f / TalkFadeSeconds;
+            if (_reversing)
+            {
+                // What took the fade back ended again: the incoming clip is the one to go to.
+                _reversing = false;
+                if (_incoming.IsNormal)
+                {
+                    _position = _incoming.Index;
+                }
+            }
+
+            if (target == ClipKind.Normal)
+            {
+                _mixRate = 1f / CrossFadeSeconds;
+                return;
+            }
+
+            // A talk or think clip looping into itself keeps its pace; anything else hurries toward it.
+            _mixRate = _current.Kind == target && _incoming.Kind == target ? 1f / CrossFadeSeconds : 1f / TalkFadeSeconds;
         }
 
         /// <summary>Counts whether idle or not: files can be put back while the avatar is dragged or sitting.</summary>
@@ -382,7 +435,7 @@ namespace VRMate
             if (_current != null)
             {
                 // Without normal clips there is no next clip to hold back: the last one plays on as it fades out.
-                if (_orderHeld && !Mixing && !_current.IsTalk && _normal.Length > 0)
+                if (_orderHeld && !Mixing && _current.IsNormal && _normal.Length > 0)
                 {
                     _current.AdvanceToCrossFadeStart(delta);
                 }
@@ -401,7 +454,7 @@ namespace VRMate
             _own = MoveTowards(_own, _normal.Length > 0 ? 1f : 0f, delta / CrossFadeSeconds);
         }
 
-        private void Settle(bool toTalk, bool talking)
+        private void Settle(ClipKind target, bool talking)
         {
             if (Mixing)
             {
@@ -434,22 +487,25 @@ namespace VRMate
                 return;
             }
 
-            if (toTalk)
+            if (target != ClipKind.Normal)
             {
-                if (!_current.IsTalk)
+                if (_current.Kind != target)
                 {
-                    StartMix(Playing.Talk(StartingTalkClip()), TalkFadeSeconds);
+                    var clip = target == ClipKind.Talk
+                        ? NextByName(_talk, ref _talkStarted, ref _lastTalkName)
+                        : NextByName(_think, ref _thinkStarted, ref _lastThinkName);
+                    StartMix(Playing.Looping(clip, target), TalkFadeSeconds);
                 }
                 else if (_current.AtCrossFadeStart)
                 {
-                    // Still the same talk: the clip chosen when it started loops into itself.
+                    // Still the same talk or thought: the clip chosen when it started loops into itself.
                     StartMix(_current.Again(), CrossFadeSeconds);
                 }
 
                 return;
             }
 
-            if (_current.IsTalk)
+            if (!_current.IsNormal)
             {
                 StartNext();
                 return;
@@ -487,9 +543,11 @@ namespace VRMate
                 {
                     _normal = _pendingNormal;
                     _talk = _pendingTalk;
+                    _think = _pendingThink;
                     _hasPending = false;
                     _pendingNormal = NoClips;
                     _pendingTalk = NoClips;
+                    _pendingThink = NoClips;
                 }
 
                 if (_normal.Length == 0)
@@ -509,32 +567,32 @@ namespace VRMate
         }
 
         /// <summary>
-        /// The talk clip whose name is the smallest of those greater than the last start's name; without
-        /// one (or before the first start), the smallest name. Of equal names the earlier clip. Compared
+        /// The clip whose name is the smallest of those greater than the last start's name; without one
+        /// (or before the first start), the smallest name. Of equal names the earlier clip. Compared
         /// rather than found by position, so the order the caller lists the clips in does not matter.
-        /// Remembers the chosen name. _talk must not be empty.
+        /// Remembers the chosen name in started and lastName. clips must not be empty.
         /// </summary>
-        private IdleClip StartingTalkClip()
+        private static IdleClip NextByName(IdleClip[] clips, ref bool started, ref string lastName)
         {
             var smallest = 0;
             var next = -1;
-            for (var i = 0; i < _talk.Length; i++)
+            for (var i = 0; i < clips.Length; i++)
             {
-                var name = _talk[i].Name;
-                if (IdleFiles.NameOrder.Compare(name, _talk[smallest].Name) < 0)
+                var name = clips[i].Name;
+                if (IdleFiles.NameOrder.Compare(name, clips[smallest].Name) < 0)
                 {
                     smallest = i;
                 }
 
-                if (_talkStarted && IdleFiles.NameOrder.Compare(name, _lastTalkName) > 0 && (next < 0 || IdleFiles.NameOrder.Compare(name, _talk[next].Name) < 0))
+                if (started && IdleFiles.NameOrder.Compare(name, lastName) > 0 && (next < 0 || IdleFiles.NameOrder.Compare(name, clips[next].Name) < 0))
                 {
                     next = i;
                 }
             }
 
-            var chosen = _talk[next >= 0 ? next : smallest];
-            _talkStarted = true;
-            _lastTalkName = chosen.Name;
+            var chosen = clips[next >= 0 ? next : smallest];
+            started = true;
+            lastName = chosen.Name;
             return chosen;
         }
 
@@ -599,23 +657,26 @@ namespace VRMate
 
         private sealed class Playing
         {
-            private Playing(long token, float length, int index)
+            private Playing(long token, float length, int index, ClipKind kind)
             {
                 Token = token;
                 Length = length;
                 Index = index;
+                Kind = kind;
             }
 
             public long Token { get; }
 
             public float Length { get; }
 
-            /// <summary>Position in the normal list; -1 for a talk clip.</summary>
+            /// <summary>Position in the normal list; -1 for a talk or think clip.</summary>
             public int Index { get; }
 
-            public bool IsTalk
+            public ClipKind Kind { get; }
+
+            public bool IsNormal
             {
-                get { return Index < 0; }
+                get { return Kind == ClipKind.Normal; }
             }
 
             public float Time { get; private set; }
@@ -628,18 +689,19 @@ namespace VRMate
 
             public static Playing Normal(IdleClip[] clips, int index)
             {
-                return new Playing(clips[index].Token, clips[index].Length, index);
+                return new Playing(clips[index].Token, clips[index].Length, index, ClipKind.Normal);
             }
 
-            public static Playing Talk(IdleClip clip)
+            /// <summary>A talk or think clip, which loops into itself instead of moving on.</summary>
+            public static Playing Looping(IdleClip clip, ClipKind kind)
             {
-                return new Playing(clip.Token, clip.Length, -1);
+                return new Playing(clip.Token, clip.Length, -1, kind);
             }
 
             /// <summary>The same clip from its start.</summary>
             public Playing Again()
             {
-                return new Playing(Token, Length, Index);
+                return new Playing(Token, Length, Index, Kind);
             }
 
             /// <summary>Stops at the end: the last pose holds while the next clip fades in.</summary>

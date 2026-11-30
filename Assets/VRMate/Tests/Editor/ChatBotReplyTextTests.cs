@@ -12,6 +12,8 @@ namespace VRMate.Tests
     /// サンプルの ChatBot（Assembly-CSharp）が AI の返事を ReplyBubbleWriter に任せていること、
     /// GetText() を入力欄（inputBubble）のほかから呼ばないことをソースで確かめる。
     /// 返事ごとの吹き出しの作り直しと文字列のつなぎ方は ReplyBubbleWriter が受け持ち、その振る舞いは ReplyBubbleWriterTests で確かめる。
+    /// 考え中の吹き出しについては、考え中かどうかを ReplyBubbleWriter の SetThinking に渡し、Update で Tick を呼び、IReplyBubbleView の Remove が吹き出しを消すことを確かめる
+    /// （足す・点を替える・返事に書き換える・消す判断は ReplyBubbleWriter が受け持ち、ReplyBubbleWriterThinkingTests で確かめる）。
     /// 音声入力の表示（listen を入力欄のプレースホルダーに、heard をユーザーの吹き出しに）も VoiceInputDisplay に任せていること、
     /// つまり Update で Attach と Tick を、OnDestroy で Detach を呼び、IVoiceInputView を実装する入れ子クラスが受け取った文を吹き出しと入力欄へそのまま渡すことを確かめる。
     /// 購読の回数・解除・文が変わったときだけ書く判断は VoiceInputDisplay が受け持ち、その振る舞いは VoiceInputDisplayTests で確かめる。
@@ -1503,6 +1505,150 @@ namespace VRMate.Tests
 
             var calls = SetActiveCalls(squashed).Select(call => call.Key).ToList();
             Assert.That(calls, Is.Empty, "VRMateBootstrap が SetActive を呼んでいる:\n  " + string.Join("\n  ", calls));
+        }
+
+        // ---- 考え中の吹き出し ----
+
+        /// <summary>
+        /// IReplyBubbleView を実装する ChatBot の入れ子クラスの Remove は、受け取った吹き出しを chatBubbles から外して Destroy し、
+        /// 吹き出しの並びを直す（layoutDirty を立てるか UpdateBubblePositions を呼ぶ）。
+        /// </summary>
+        [Test]
+        public void ReplyBubbleView_Remove_TakesBubbleOutOfChatBubblesAndDestroysIt()
+        {
+            var view = NestedClassBody(ClassBody(ReadSource(), "ChatBot"), "IReplyBubbleView");
+            var method = ViewMethod(view, "Remove");
+            var bubble = "@?" + Regex.Escape(method.Key);
+
+            Assert.That(Regex.IsMatch(method.Value, @"(?<![\w@])@?chatBubbles\??\.Remove\(" + bubble + @"\)"), Is.True, "Remove の本文に「chatBubbles.Remove(" + method.Key + ")」が無い:\n  " + method.Value);
+            Assert.That(Regex.IsMatch(method.Value, @"(?<![\w.@])" + bubble + @"\??\.Destroy\(\)"), Is.True, "Remove の本文に「" + method.Key + ".Destroy()」が無い:\n  " + method.Value);
+            var relayout = Regex.IsMatch(method.Value, @"(?<![\w@])@?layoutDirty=true;") || Regex.IsMatch(method.Value, @"(?<![\w@])@?UpdateBubblePositions\(\)");
+            Assert.That(relayout, Is.True, "Remove の本文で吹き出しの並びを直していない（layoutDirty = true も UpdateBubblePositions() も無い）:\n  " + method.Value);
+        }
+
+        /// <summary>ChatBot は、考え中かどうかを ReplyBubbleWriter の SetThinking に渡す。</summary>
+        [Test]
+        public void ChatBot_PassesThinkingToReplyBubbleWriter()
+        {
+            var chatBot = ClassBody(ReadSource(), "ChatBot");
+            var writers = WriterFieldNames(chatBot);
+            var squashed = Squash(chatBot.Text);
+
+            Assert.That(new Regex(CallOn(writers, "SetThinking")).IsMatch(squashed), Is.True, "ChatBot に「" + writers[0] + ".SetThinking(」の呼び出しが無い");
+        }
+
+        /// <summary>Update は、本文の直下（または本文の直下で呼ぶ引数なしの補助メソッドの本文の直下）で、フレームの経過時間（deltaTime）を渡して ReplyBubbleWriter の Tick を呼ぶ（考え中の点を進める）。</summary>
+        [Test]
+        public void Update_TicksReplyBubbleWriterWithDeltaTime()
+        {
+            var chatBot = ClassBody(ReadSource(), "ChatBot");
+            var writers = WriterFieldNames(chatBot);
+            var update = Squash(FindVoidMethod(chatBot, "Update").Body.Text);
+            var tick = new Regex(CallOn(writers, "Tick") + @"(?:delta:)?(?:(?:UnityEngine\.)?Time\.)?(?:unscaledDeltaTime|deltaTime)\)");
+
+            var ticked = new[] { update }.Concat(TopLevelHelperBodies(chatBot, update))
+                .Any(body => tick.Matches(body).Cast<Match>().Any(call => IsTopLevelStatement(body, call.Index)));
+            Assert.That(ticked, Is.True, "Update（または Update の直下で呼ぶ補助メソッド）の本文の直下に「" + writers[0] + ".Tick(Time.deltaTime)」が無い:\n  " + update);
+        }
+
+        /// <summary>ChatBot の直下の void メソッドのうち、宣言がちょうど 1 つのものの名前と Squash した本文。</summary>
+        private static List<KeyValuePair<string, string>> SingleVoidMethodBodies(Span chatBot)
+        {
+            var declaration = new Regex(@"(?<![\w.])void\s+@?([A-Za-z_]\w*)\s*\(");
+            var names = declaration.Matches(chatBot.Text).Cast<Match>()
+                .Where(m => Depth(chatBot, chatBot.Start + m.Index) == 0)
+                .Select(m => m.Groups[1].Value)
+                .ToList();
+            return names.Distinct()
+                .Where(name => names.Count(n => n == name) == 1)
+                .Select(name => new KeyValuePair<string, string>(name, Squash(FindVoidMethod(chatBot, name).Body.Text)))
+                .ToList();
+        }
+
+        /// <summary>
+        /// SpeechPlayer の ThinkingChanged に購読している ChatBot のメソッドの名前。購読は、TextAppended に OnSpeechTextAppended を購読するのと同じメソッドの中にある。
+        /// そのメソッドの Squash した本文と、購読の位置も返す。見つからなければテストを失敗させる。
+        /// </summary>
+        private static KeyValuePair<string, KeyValuePair<string, int>> ThinkingSubscription(Span chatBot)
+        {
+            var textAppended = new Regex(@"(?<![\w@])@?TextAppended\+=@?OnSpeechTextAppended;");
+            var subscribers = SingleVoidMethodBodies(chatBot).Where(m => textAppended.IsMatch(m.Value)).ToList();
+            Assert.That(subscribers.Count, Is.EqualTo(1), "ChatBot に「TextAppended += OnSpeechTextAppended」を含むメソッドがちょうど 1 つ見つからない");
+
+            var body = subscribers[0].Value;
+            var subscription = new Regex(@"(?<![\w@])@?ThinkingChanged\+=@?([A-Za-z_]\w*);").Match(body);
+            Assert.That(subscription.Success, Is.True, subscribers[0].Key + " に「ThinkingChanged += ハンドラー;」が無い:\n  " + body);
+            return new KeyValuePair<string, KeyValuePair<string, int>>(subscription.Groups[1].Value, new KeyValuePair<string, int>(body, subscription.Index + subscription.Length));
+        }
+
+        /// <summary>
+        /// ChatBot は、TextAppended を購読するのと同じメソッドで SpeechPlayer の ThinkingChanged を購読する。ハンドラーは bool を 1 つ受ける void メソッドで、
+        /// 受けた値をそのまま ReplyBubbleWriter の SetThinking に渡す。
+        /// </summary>
+        [Test]
+        public void ChatBot_SubscribesThinkingChangedWithHandlerPassingValueToSetThinking()
+        {
+            var chatBot = ClassBody(ReadSource(), "ChatBot");
+            var writers = WriterFieldNames(chatBot);
+            var handler = ThinkingSubscription(chatBot).Key;
+
+            var method = FindVoidMethod(chatBot, handler);
+            Assert.That(method.ParameterNames.Count, Is.EqualTo(1), handler + " のパラメーターが 1 つではない");
+            var body = Squash(method.Body.Text);
+            var setThinking = new Regex(CallOn(writers, "SetThinking") + @"(?:thinking:)?@?" + Regex.Escape(method.ParameterNames[0]) + @"\)");
+            Assert.That(setThinking.IsMatch(body), Is.True, handler + " の本文に「" + writers[0] + ".SetThinking(" + method.ParameterNames[0] + ")」が無い:\n  " + body);
+        }
+
+        /// <summary>ChatBot は、ThinkingChanged を購読した直後（同じメソッドの購読より後ろ）に、SpeechPlayer の IsThinking を読んでハンドラーを呼ぶ（購読より前に始まった考え中を取りこぼさない）。</summary>
+        [Test]
+        public void ChatBot_AppliesCurrentIsThinkingRightAfterSubscribingThinkingChanged()
+        {
+            var chatBot = ClassBody(ReadSource(), "ChatBot");
+            var subscription = ThinkingSubscription(chatBot);
+            var handler = subscription.Key;
+            var body = subscription.Value.Key;
+            var after = body.Substring(subscription.Value.Value);
+
+            var call = new Regex(@"(?<![\w.@])@?" + Regex.Escape(handler) + @"\((?:@?[A-Za-z_]\w*:)?[^;()]*\.IsThinking\);");
+            Assert.That(call.IsMatch(after), Is.True, "ThinkingChanged の購読より後ろに「" + handler + "(….IsThinking);」が無い:\n  " + body);
+        }
+
+        /// <summary>OnDestroy は、ThinkingChanged に購読したハンドラーを解除する。</summary>
+        [Test]
+        public void OnDestroy_UnsubscribesThinkingChanged()
+        {
+            var chatBot = ClassBody(ReadSource(), "ChatBot");
+            var handler = ThinkingSubscription(chatBot).Key;
+            var onDestroy = Squash(FindVoidMethod(chatBot, "OnDestroy").Body.Text);
+
+            var unsubscribe = new Regex(@"(?<![\w@])@?ThinkingChanged-=@?" + Regex.Escape(handler) + ";");
+            Assert.That(unsubscribe.IsMatch(onDestroy), Is.True, "OnDestroy の本文に「ThinkingChanged -= " + handler + ";」が無い:\n  " + onDestroy);
+        }
+
+        /// <summary>
+        /// IReplyBubbleView を実装する ChatBot の入れ子クラスの Remove は、chatBubbles から外す前に吹き出しの位置（IndexOf）を読み、
+        /// その位置が lastBubbleOutsideFOV 以下なら lastBubbleOutsideFOV を 1 つ詰める（次の画面外の整理が 1 つ先の吹き出しまで消さない）。
+        /// </summary>
+        [Test]
+        public void ReplyBubbleView_Remove_ShiftsLastBubbleOutsideFovByThePositionBeforeRemoving()
+        {
+            var view = NestedClassBody(ClassBody(ReadSource(), "ChatBot"), "IReplyBubbleView");
+            var method = ViewMethod(view, "Remove");
+            var body = method.Value;
+            var bubble = "@?" + Regex.Escape(method.Key);
+
+            var indexOf = Regex.Match(body, @"(?<![\w.@])(?:var|int) @?([A-Za-z_]\w*)=(?:@?owner\.)?chatBubbles\.IndexOf\(" + bubble + @"\);");
+            Assert.That(indexOf.Success, Is.True, "Remove の本文に「var 名前 = chatBubbles.IndexOf(" + method.Key + ");」が無い:\n  " + body);
+            var remove = Regex.Match(body, @"(?<![\w@])@?chatBubbles\??\.Remove\(" + bubble + @"\)");
+            Assert.That(remove.Success, Is.True, "Remove の本文に「chatBubbles.Remove(" + method.Key + ")」が無い:\n  " + body);
+            Assert.That(indexOf.Index, Is.LessThan(remove.Index), "chatBubbles から外した後に位置を読んでいる:\n  " + body);
+
+            var index = "@?" + Regex.Escape(indexOf.Groups[1].Value);
+            const string field = @"(?:@?owner\.)?lastBubbleOutsideFOV";
+            var condition = "(?:" + index + "<=" + field + "|" + field + ">=" + index + ")";
+            var shift = "(?:" + field + @"--|--" + field + "|" + field + @"-=1)";
+            var shifts = Regex.IsMatch(body, @"if\(" + condition + @"\)(?:" + shift + @";|\{" + shift + @";\})");
+            Assert.That(shifts, Is.True, "Remove の本文に「if (" + indexOf.Groups[1].Value + " <= lastBubbleOutsideFOV) lastBubbleOutsideFOV--;」が無い:\n  " + body);
         }
     }
 }

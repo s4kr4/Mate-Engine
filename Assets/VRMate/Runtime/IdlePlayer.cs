@@ -9,7 +9,8 @@ namespace VRMate
 {
     /// <summary>
     /// Plays the .vrma files in VRMate/Idle in place of upstream's idle on a VRM 1.0 avatar, and one of
-    /// those in VRMate/Talk while the avatar talks (the next by name each time talking starts).
+    /// those in VRMate/Talk while the avatar talks (the next by name each time talking starts), and one of those
+    /// in VRMate/Think while the brain is making a reply and the avatar does not talk (chosen the same way).
     /// IdleSequence decides which clips show, when and how much; this component reads the folders,
     /// gives each clip its motion name, keeps the clips loaded and copies their humanoid
     /// poses with HumanPoseHandler. The avatar's Animator is never touched: without a loadable idle clip,
@@ -24,10 +25,11 @@ namespace VRMate
     {
         private const string IdleLabel = "Idle";
         private const string TalkLabel = "Talk";
+        private const string ThinkLabel = "Think";
         private const int MaxShownNameLength = 80;
 
-        // Both folders together never offer more candidates than this.
-        private const int MaxFailedFiles = 2 * IdleFiles.MaxFiles;
+        // The three folders together never offer more candidates than this.
+        private const int MaxFailedFiles = 3 * IdleFiles.MaxFiles;
 
         // Names quoted in the one warning about files past IdleFiles.MaxFiles.
         private const int MaxListedOverLimit = 5;
@@ -61,6 +63,7 @@ namespace VRMate
         private readonly AvatarWatch avatar = new AvatarWatch();
         private string idleFolder;
         private string talkFolder;
+        private string thinkFolder;
         private IdleSequence sequence;
         private long nextToken = 1;
 
@@ -106,6 +109,7 @@ namespace VRMate
             var root = Path.Combine(Application.persistentDataPath, "VRMate");
             idleFolder = Path.Combine(root, IdleLabel);
             talkFolder = Path.Combine(root, TalkLabel);
+            thinkFolder = Path.Combine(root, ThinkLabel);
         }
 
         private void LateUpdate()
@@ -122,6 +126,7 @@ namespace VRMate
 
             var speech = SpeechPlayer.Instance;
             sequence.SetTalking(speech != null && speech.IsTalking);
+            sequence.SetThinking(speech != null && speech.IsThinking);
 
             // WalkPlayer runs after this component, so its request from the last frame applies here.
             var walk = WalkPlayer.Instance;
@@ -336,7 +341,7 @@ namespace VRMate
         }
 
         /// <summary>
-        /// One pass over both folders. False when it was cut short (the avatar changed or this was
+        /// One pass over the three folders. False when it was cut short (the avatar changed or this was
         /// destroyed): its problems were not all counted, so they must not replace the ones logged before.
         /// </summary>
         private async Task<bool> ReloadOnce(int pass)
@@ -355,8 +360,14 @@ namespace VRMate
                 return false;
             }
 
+            var think = await LoadFolder(thinkFolder, ThinkLabel, pass, candidates);
+            if (think == null)
+            {
+                return false;
+            }
+
             ForgetFailuresExcept(candidates);
-            UseClips(normal, talk);
+            UseClips(normal, talk, think);
             return true;
         }
 
@@ -525,19 +536,17 @@ namespace VRMate
             return true;
         }
 
-        private void UseClips(List<IdleClip> normal, List<IdleClip> talk)
+        private void UseClips(List<IdleClip> normal, List<IdleClip> talk, List<IdleClip> think)
         {
-            sequence.SetClips(normal, talk);
+            sequence.SetClips(normal, talk, think);
 
             var given = new HashSet<long>();
-            foreach (var clip in normal)
+            foreach (var list in new[] { normal, talk, think })
             {
-                given.Add(clip.Token);
-            }
-
-            foreach (var clip in talk)
-            {
-                given.Add(clip.Token);
+                foreach (var clip in list)
+                {
+                    given.Add(clip.Token);
+                }
             }
 
             claimed.Clear();

@@ -199,6 +199,17 @@ namespace VRMate
         public ListenState State { get; }
     }
 
+    public sealed class ThinkingMessage : BrainMessage
+    {
+        public ThinkingMessage(bool isOn)
+        {
+            IsOn = isOn;
+        }
+
+        /// <summary>True when the brain started making a reply ("on"), false when it finished ("off").</summary>
+        public bool IsOn { get; }
+    }
+
     public sealed class HeardMessage : BrainMessage
     {
         public HeardMessage(string text)

@@ -157,6 +157,8 @@ namespace VRMate
                     return InterpretListen(obj);
                 case "heard":
                     return InterpretHeard(obj);
+                case "thinking":
+                    return InterpretThinking(obj);
                 default:
                     return new IgnoredMessage("unknown type '" + Shorten(type) + "'");
             }
@@ -491,6 +493,27 @@ namespace VRMate
                     return new ListenMessage(ListenState.Idle);
                 default:
                     return new IgnoredMessage("listen: unknown state '" + Shorten(state) + "'");
+            }
+        }
+
+        /// <summary>Read as listen's state is: only the exact names count, any other string is ignored.</summary>
+        private static BrainMessage InterpretThinking(JObject obj)
+        {
+            string state;
+            string problem;
+            if (!TryReadString(obj, "thinking: state", "state", out state, out problem))
+            {
+                return new InvalidMessage(null, problem);
+            }
+
+            switch (state)
+            {
+                case "on":
+                    return new ThinkingMessage(true);
+                case "off":
+                    return new ThinkingMessage(false);
+                default:
+                    return new IgnoredMessage("thinking: unknown state '" + Shorten(state) + "'");
             }
         }
 
