@@ -13,6 +13,9 @@ namespace VRMate
     /// </summary>
     public static class VrmaClipLoader
     {
+        // Built on first use by UpperMuscles; main thread only, like every pose copy.
+        private static bool[] upperMuscles;
+
         /// <summary>
         /// Reads the file off the main thread, then imports it on the main thread under owner's
         /// transform. Never throws: on failure Clip is null and Error says why. When owner is destroyed
@@ -67,6 +70,30 @@ namespace VRMate
         }
 
         /// <summary>
+        /// As ApplyPose, with upperWeight for the upper body's muscles (UpperBody) and lowerWeight for the
+        /// other muscles and the body's position and rotation, so that a sitting avatar's legs and hips stay
+        /// with upstream. Equal weights give the same pose as the whole-body ApplyPose.
+        /// </summary>
+        public static void ApplyPose(HumanPoseHandler avatarPose, VrmaClip motion, float time, float upperWeight, float lowerWeight, ref HumanPose targetPose, ref HumanPose sourcePose)
+        {
+            Sample(motion, time, ref sourcePose);
+            avatarPose.GetHumanPose(ref targetPose);
+
+            var muscles = targetPose.muscles;
+            PoseBlend.Blend(muscles, sourcePose.muscles, UpperMuscles(), upperWeight, lowerWeight);
+            targetPose.muscles = muscles;
+
+            // Weight 0 leaves the body where upstream put it instead of passing it through Slerp.
+            if (lowerWeight > 0f)
+            {
+                targetPose.bodyRotation = Quaternion.Slerp(targetPose.bodyRotation, sourcePose.bodyRotation, lowerWeight);
+                targetPose.bodyPosition = Vector3.Lerp(targetPose.bodyPosition, sourcePose.bodyPosition, lowerWeight);
+            }
+
+            avatarPose.SetHumanPose(ref targetPose);
+        }
+
+        /// <summary>
         /// As ApplyPose, with the clip's body turned by turn first: turn multiplies the clip's bodyRotation
         /// and bodyPosition from the left, so it turns the whole body about the avatar root's origin.
         /// </summary>
@@ -101,6 +128,26 @@ namespace VRMate
 
             targetPose.muscles = target;
             avatarPose.SetHumanPose(ref targetPose);
+        }
+
+        /// <summary>
+        /// For each HumanPose muscle, whether its bone is in the upper body. The muscle layout is the same
+        /// for every humanoid, so the table is built once and shared instead of every frame.
+        /// </summary>
+        private static bool[] UpperMuscles()
+        {
+            if (upperMuscles == null)
+            {
+                var table = new bool[HumanTrait.MuscleCount];
+                for (var i = 0; i < table.Length; i++)
+                {
+                    table[i] = UpperBody.Contains(HumanTrait.BoneFromMuscle(i));
+                }
+
+                upperMuscles = table;
+            }
+
+            return upperMuscles;
         }
 
         private static void Sample(VrmaClip motion, float time, ref HumanPose sourcePose)

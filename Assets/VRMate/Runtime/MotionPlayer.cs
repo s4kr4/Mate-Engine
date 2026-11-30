@@ -6,9 +6,11 @@ using UnityEngine;
 namespace VRMate
 {
     /// <summary>
-    /// Plays a .vrma from the motion folder once on a VRM 1.0 avatar while it is idle, then gives the
-    /// body back to the Animator. The VRMA's humanoid pose is copied onto the avatar with
-    /// HumanPoseHandler and blended by MotionFade's weight; the avatar's Animator is never touched.
+    /// Plays a .vrma from the motion folder once on a VRM 1.0 avatar while it is idle or sitting with the
+    /// hips upright (not while lying on a window, see AvatarState.Reach), then gives
+    /// the body back to the Animator. The VRMA's humanoid pose is copied onto the avatar with
+    /// HumanPoseHandler and blended by MotionFade's weight; while sitting LowerBodyFade takes the legs and
+    /// hips out of the blend, so only the upper body moves. The avatar's Animator is never touched.
     /// Files load asynchronously and stay cached by name; failed loads are not cached (the next
     /// request reads again) but warn once per name.
     /// </summary>
@@ -27,6 +29,9 @@ namespace VRMate
         private readonly WarnOnce warnings = new WarnOnce();
         private readonly AvatarWatch avatar = new AvatarWatch();
         private MotionFade fade = new MotionFade();
+
+        // The factor on fade.Weight for the legs and hips: 0 while sitting, so a motion poses the upper body only.
+        private LowerBodyFade lowerBody = new LowerBodyFade();
         private string folder;
 
         // The newest Play whose file was still loading; any later Play or Stop replaces it.
@@ -34,6 +39,9 @@ namespace VRMate
         private float? requestedHoldAt;
 
         private Animator avatarAnimator;
+
+        // The hips' upright judgement for this avatar; lying poses on WindowSit neither start nor keep a motion.
+        private UprightWatch upright;
         private HumanPoseHandler avatarPose;
         private HumanPose targetPose;
         private HumanPose sourcePose;
@@ -47,8 +55,8 @@ namespace VRMate
         }
 
         /// <summary>
-        /// Plays the motion if the avatar is idle now; a motion that is still loading plays when it is
-        /// loaded, if it is still the newest request and the avatar is idle then.
+        /// Plays the motion if the avatar is idle or sitting upright now; a motion that is still loading plays
+        /// when it is loaded, if it is still the newest request and the avatar is idle or sitting upright then.
         /// </summary>
         public void Play(string name, double? holdAt = null)
         {
@@ -113,12 +121,15 @@ namespace VRMate
                 SetAvatar(avatar.Animator);
             }
 
+            // Advanced while nothing plays too, so a motion that starts while sitting has the legs at 0 at once.
+            var reach = Reach();
+            lowerBody.Advance(Time.deltaTime, reach);
             if (!fade.IsActive)
             {
                 return;
             }
 
-            fade.Advance(Time.deltaTime, CanPlay());
+            fade.Advance(Time.deltaTime, reach != BodyReach.None);
             if (!fade.IsActive || fade.Weight <= 0f || avatarPose == null)
             {
                 return;
@@ -127,7 +138,7 @@ namespace VRMate
             var motion = motions[(int)fade.Token];
             try
             {
-                ApplyPose(motion, fade.Time, fade.Weight);
+                ApplyPose(motion, fade.Time, fade.Weight, fade.Weight * lowerBody.Weight);
             }
             catch (Exception e)
             {
@@ -154,39 +165,43 @@ namespace VRMate
             loaded.Clear();
         }
 
-        private void ApplyPose(VrmaClip motion, float time, float weight)
+        private void ApplyPose(VrmaClip motion, float time, float upperWeight, float lowerWeight)
         {
-            VrmaClipLoader.ApplyPose(avatarPose, motion, time, weight, ref targetPose, ref sourcePose);
+            VrmaClipLoader.ApplyPose(avatarPose, motion, time, upperWeight, lowerWeight, ref targetPose, ref sourcePose);
         }
 
+        /// <summary>Standing (Full) or sitting with the hips upright (Upper, the upper body only).</summary>
         private bool CanPlay()
+        {
+            return Reach() != BodyReach.None;
+        }
+
+        private BodyReach Reach()
         {
             if (avatarPose == null)
             {
-                return false;
+                return BodyReach.None;
             }
 
             string error;
-            if (AvatarState.IsIdle(avatarAnimator, out error))
-            {
-                return true;
-            }
-
+            var reach = AvatarState.Reach(avatarAnimator, upright, out error);
             if (error != null)
             {
                 Warn("idle", "cannot read the avatar's animator state: " + error);
             }
 
-            return false;
+            return reach;
         }
 
         private void SetAvatar(Animator found)
         {
-            // The playing motion belonged to the previous avatar's pose.
+            // The playing motion and the legs' factor belonged to the previous avatar's pose.
             fade = new MotionFade();
+            lowerBody = new LowerBodyFade();
             requested = null;
             DisposeAvatarPose();
             avatarAnimator = null;
+            upright = null;
 
             if (!AvatarState.IsVrm10Humanoid(found))
             {
@@ -196,6 +211,7 @@ namespace VRMate
             try
             {
                 avatarPose = new HumanPoseHandler(found.avatar, found.transform);
+                upright = new UprightWatch(found);
                 avatarAnimator = found;
             }
             catch (Exception e)

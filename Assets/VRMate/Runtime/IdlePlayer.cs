@@ -13,9 +13,11 @@ namespace VRMate
     /// in VRMate/Think while the brain is making a reply and the avatar does not talk (chosen the same way).
     /// IdleSequence decides which clips show, when and how much; this component reads the folders,
     /// gives each clip its motion name, keeps the clips loaded and copies their humanoid
-    /// poses with HumanPoseHandler. The avatar's Animator is never touched: without a loadable idle clip,
-    /// or outside idle, upstream's body shows as before. The folders are read again when the avatar
-    /// changes and whenever IdleSequence asks (the order is about to wrap to the first clip).
+    /// poses with HumanPoseHandler, the upper body and the rest each by its own weight. The avatar's
+    /// Animator is never touched: without a loadable idle clip, or outside idle, upstream's body shows as
+    /// before; while sitting with the hips upright only the talk and think clips show, on the upper body,
+    /// and while lying on a window nothing shows (AvatarState.Reach). The folders are read
+    /// again when the avatar changes and whenever IdleSequence asks (the order is about to wrap to the first clip).
     /// </summary>
     // After the Animator has written this frame's pose. Before MotionPlayer (-50): a tag's motion blends
     // from the pose written here, so it plays on top of the own idle.
@@ -73,6 +75,9 @@ namespace VRMate
         private bool reloadWanted;
 
         private Animator avatarAnimator;
+
+        // The hips' upright judgement for this avatar; lying poses on WindowSit keep the clips off.
+        private UprightWatch upright;
         private HumanPoseHandler avatarPose;
         private HumanPose targetPose;
         private HumanPose sourcePose;
@@ -131,7 +136,7 @@ namespace VRMate
             // WalkPlayer runs after this component, so its request from the last frame applies here.
             var walk = WalkPlayer.Instance;
             sequence.SetHold(walk != null && walk.HoldIdle);
-            sequence.Advance(Time.deltaTime, IsIdle());
+            sequence.Advance(Time.deltaTime, Reach());
             if (sequence.TakeReloadRequest())
             {
                 RequestReload();
@@ -161,14 +166,14 @@ namespace VRMate
             {
                 var layer = sequence.GetLayer(i);
                 VrmaClip clip;
-                if (!(layer.Weight > 0f) || !clips.TryGetValue(layer.Token, out clip))
+                if (!(layer.Weight > 0f || layer.LowerWeight > 0f) || !clips.TryGetValue(layer.Token, out clip))
                 {
                     continue;
                 }
 
                 try
                 {
-                    VrmaClipLoader.ApplyPose(avatarPose, clip, layer.Time, layer.Weight, ref targetPose, ref sourcePose);
+                    VrmaClipLoader.ApplyPose(avatarPose, clip, layer.Time, layer.Weight, layer.LowerWeight, ref targetPose, ref sourcePose);
                 }
                 catch (Exception e)
                 {
@@ -179,20 +184,16 @@ namespace VRMate
             }
         }
 
-        private bool IsIdle()
+        private BodyReach Reach()
         {
             string error;
-            if (AvatarState.IsIdle(avatarAnimator, out error))
-            {
-                return true;
-            }
-
+            var reach = AvatarState.Reach(avatarAnimator, upright, out error);
             if (error != null)
             {
                 Warn("idle", "cannot read the avatar's animator state: " + error);
             }
 
-            return false;
+            return reach;
         }
 
         private void SetAvatar(Animator found)
@@ -203,6 +204,7 @@ namespace VRMate
             DisposeClips();
             DisposeAvatarPose();
             avatarAnimator = null;
+            upright = null;
 
             if (!AvatarState.IsVrm10Humanoid(found))
             {
@@ -212,6 +214,7 @@ namespace VRMate
             try
             {
                 avatarPose = new HumanPoseHandler(found.avatar, found.transform);
+                upright = new UprightWatch(found);
                 avatarAnimator = found;
             }
             catch (Exception e)
