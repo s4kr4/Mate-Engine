@@ -40,6 +40,12 @@ namespace LLMUnitySamples
         protected GameObject bubbleObject;
         protected GameObject imageObject;
         public BubbleUI bubbleUI;
+        // VRMate: kept so that EnsureSortingOrder, which runs every frame for every bubble, does not look them up each time.
+        private Canvas textCanvas, imageCanvas;
+
+        // VRMate: the intended orders are kept in one place, so the first write and the rewrite in EnsureSortingOrder agree.
+        protected virtual int TextSortingOrder => 2;
+        protected virtual int ImageSortingOrder => 1;
 
         public Bubble(Transform parent, BubbleUI ui, string name, string message)
         {
@@ -47,6 +53,18 @@ namespace LLMUnitySamples
             bubbleObject = CreateTextObject(parent, name, message, bubbleUI.bubbleWidth == -1, bubbleUI.bubbleHeight == -1);
             imageObject = CreateImageObject(bubbleObject.transform, "Image");
             SetBubblePosition(bubbleObject.GetComponent<RectTransform>(), imageObject.GetComponent<RectTransform>(), bubbleUI);
+            SetSortingOrder(bubbleObject, imageObject);
+        }
+
+        // VRMate: Unity does not apply overrideSorting written to a Canvas in an inactive hierarchy, so a bubble made while
+        // the chat panel was closed keeps overrideSorting false and its background is drawn over the text. Called every
+        // frame while the panel is open; it only reads the canvases when they are already as intended.
+        public void EnsureSortingOrder()
+        {
+            if (textCanvas == null) textCanvas = bubbleObject.GetComponent<Canvas>();
+            if (imageCanvas == null) imageCanvas = imageObject.GetComponent<Canvas>();
+            if (textCanvas.overrideSorting && textCanvas.sortingOrder == TextSortingOrder
+                && imageCanvas.overrideSorting && imageCanvas.sortingOrder == ImageSortingOrder) return;
             SetSortingOrder(bubbleObject, imageObject);
         }
 
@@ -119,10 +137,10 @@ namespace LLMUnitySamples
             // Set the sorting order to make bubbleObject render behind textObject
             Canvas bubbleCanvas = bubbleObject.GetComponent<Canvas>();
             bubbleCanvas.overrideSorting = true;
-            bubbleCanvas.sortingOrder = 2;
+            bubbleCanvas.sortingOrder = TextSortingOrder;
             Canvas imageCanvas = imageObject.GetComponent<Canvas>();
             imageCanvas.overrideSorting = true;
-            imageCanvas.sortingOrder = 1;
+            imageCanvas.sortingOrder = ImageSortingOrder;
         }
 
         public void OnResize(EmptyCallback callback)
@@ -168,6 +186,9 @@ namespace LLMUnitySamples
         protected InputField inputField;
         protected GameObject placeholderObject;
 
+        // VRMate: the input field's background is drawn at the text's order; the rewrite below and EnsureSortingOrder read this.
+        protected override int ImageSortingOrder => 2;
+
         public InputBubble(Transform parent, BubbleUI ui, string name, string message, int lineHeight = 4) :
             base(parent, ui, name, emptyLines(message, lineHeight))
         {
@@ -182,13 +203,13 @@ namespace LLMUnitySamples
             Canvas textCanvas = bubbleObject.GetComponent<Canvas>();
             if (textCanvas != null)
             {
-                textCanvas.sortingOrder = 2;
+                textCanvas.sortingOrder = TextSortingOrder;
             }
 
             Canvas imgCanvas = imageObject.GetComponent<Canvas>();
             if (imgCanvas != null)
             {
-                imgCanvas.sortingOrder = 2;
+                imgCanvas.sortingOrder = ImageSortingOrder;
             }
         }
 
