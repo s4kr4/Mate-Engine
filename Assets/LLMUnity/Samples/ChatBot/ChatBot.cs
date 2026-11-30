@@ -588,6 +588,11 @@ namespace LLMUnitySamples
 
         void LateUpdate()
         {
+            // VRMate: the input field and bubbles made while the panel was closed lost their overrideSorting, so their
+            // backgrounds would hide the text. Checked every frame, before the layout return, because bubbles can be added
+            // while the panel is closed again and the first frame after opening need not change the layout.
+            EnsureBubbleSorting();
+
             if (!layoutDirty) return;
             layoutDirty = false;
 
@@ -595,6 +600,16 @@ namespace LLMUnitySamples
             if (autoScrollOnNewMessage && (!respectUserScroll || IsAtBottom()))
             {
                 if (scrollRect != null) scrollRect.verticalNormalizedPosition = 0f;
+            }
+        }
+
+        // VRMate: an index loop, as this runs every frame for up to maxMessages bubbles.
+        void EnsureBubbleSorting()
+        {
+            if (inputBubble != null) inputBubble.EnsureSortingOrder();
+            for (int i = 0; i < chatBubbles.Count; i++)
+            {
+                chatBubbles[i].EnsureSortingOrder();
             }
         }
 
