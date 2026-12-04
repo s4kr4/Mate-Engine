@@ -54,6 +54,9 @@ public class SystemTray : MonoBehaviour
         }
         ));
 
+#if !UNITY_EDITOR
+        context.Add(("Restart MateEngine", () => VRMate.AppRestarter.Restart()));
+#endif
         context.Add(("Quit MateEngine", QuitApp));
         return context;
     }
