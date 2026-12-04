@@ -159576,7 +159576,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   chatContainer: {fileID: 760086117}
   inputContainer: {fileID: 8116750886231050087}
-  playerColor: {r: 1, g: 1, b: 1, a: 1}
+  playerColor: {r: 0.17254902, g: 0.20784314, b: 0.3137255, a: 1}
   aiColor: {r: 1, g: 1, b: 1, a: 1}
   fontColor: {r: 1, g: 1, b: 1, a: 1}
   font: {fileID: 12800000, guid: ea93ee27d43a3704c8815e9d4cdfcd5b, type: 3}
@@ -159602,7 +159602,7 @@ MonoBehaviour:
   maxMessages: 100
   trimOnlyWhenAtBottom: 1
   enableOffscreenTrim: 1
-  playerFontColor: {r: 0, g: 0, b: 0, a: 1}
+  playerFontColor: {r: 1, g: 1, b: 1, a: 1}
   aiFontColor: {r: 1, g: 1, b: 1, a: 1}
   cornerRadius: 32
 --- !u!222 &277621247759099892

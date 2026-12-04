@@ -32,6 +32,11 @@ namespace LLMUnitySamples
         public Sprite roundedSprite32;
         public Sprite roundedSprite64;
 
+        // VRMate: a border around the chat bubbles and the input field.
+        [Header("Bubble Border")]
+        public Color borderColor = new Color32(201, 210, 230, 255);
+        public float borderWidth = 2f;
+
         [Header("LLM")]
         public LLMCharacter llmCharacter;
 
@@ -88,6 +93,9 @@ namespace LLMUnitySamples
         private ChatPanelCloseKey closeKey;
         // VRMate: Initialize is called from Start and from VRMateBootstrap at startup; only the first call sets up the bubbles and subscriptions.
         private bool initialized;
+        // VRMate: made from playerMaterial and aiMaterial on the first bubble of each side, and destroyed with this ChatBot.
+        private Material playerBorderMaterial, aiBorderMaterial;
+        private const string BorderColorProperty = "_MainColor";
 
 
         void Start()
@@ -121,7 +129,9 @@ namespace LLMUnitySamples
                 textPadding = textPadding,
                 bubbleOffset = bubbleSpacing,
                 bubbleWidth = bubbleWidth,
-                bubbleHeight = -1
+                bubbleHeight = -1,
+                borderColor = borderColor,
+                borderWidth = borderWidth
             };
 
             aiUI = new BubbleUI
@@ -136,7 +146,9 @@ namespace LLMUnitySamples
                 textPadding = textPadding,
                 bubbleOffset = bubbleSpacing,
                 bubbleWidth = bubbleWidth,
-                bubbleHeight = -1
+                bubbleHeight = -1,
+                borderColor = borderColor,
+                borderWidth = borderWidth
             };
 
             Transform inputParent = inputContainer != null ? inputContainer : chatContainer;
@@ -182,6 +194,8 @@ namespace LLMUnitySamples
             speechPlayer = null;
             // VRMate: only here, not in OnDisable, so heard sentences still become bubbles while the panel is closed.
             if (voiceInput != null) voiceInput.Detach();
+            DestroyMaterial(playerBorderMaterial);
+            DestroyMaterial(aiBorderMaterial);
         }
 
         void OnSpeechTextAppended(long connection, long turn, string text)
@@ -365,10 +379,26 @@ namespace LLMUnitySamples
             chatBubbles.Add(bubble);
             bubble.OnResize(MarkLayoutDirty);
 
-            var image = bubble.GetRectTransform().GetComponentInChildren<Image>(true);
+            // VRMate: the background itself rather than the first Image under the text, which need not be it now that the
+            // border is an Image under the text too.
+            var image = bubble.GetOuterRectTransform().GetComponent<Image>();
             if (image != null)
             {
                 image.material = isPlayerMessage ? playerMaterial : aiMaterial;
+            }
+            var border = bubble.GetBorderImage();
+            if (border != null)
+            {
+                Material m = isPlayerMessage
+                    ? BorderMaterial(playerMaterial, ref playerBorderMaterial)
+                    : BorderMaterial(aiMaterial, ref aiBorderMaterial);
+                if (m != null)
+                {
+                    border.material = m;
+                    // The bubble shader takes its colour from _MainColor and only the alpha from the vertex colour, so
+                    // borderColor's alpha would be applied twice if it stayed in Image.color as well.
+                    border.color = Color.white;
+                }
             }
             var text = bubble.GetRectTransform().GetComponentInChildren<Text>(true);
             if (text != null)
@@ -389,6 +419,23 @@ namespace LLMUnitySamples
             TrimHistoryIfNeeded();
 
             return bubble;
+        }
+
+        // VRMate: one copy of each side's bubble material, shared by all its borders (up to maxMessages bubbles), so the
+        // border keeps the bubble's shader and fading. A copy, as the bubble material itself must keep its own _MainColor.
+        Material BorderMaterial(Material background, ref Material border)
+        {
+            if (background == null) return null;
+            if (border == null) border = new Material(background) { name = background.name + " (Border)" };
+            if (border.HasProperty(BorderColorProperty)) border.SetColor(BorderColorProperty, borderColor);
+            return border;
+        }
+
+        static void DestroyMaterial(Material material)
+        {
+            if (material == null) return;
+            if (Application.isPlaying) Destroy(material);
+            else DestroyImmediate(material);
         }
 
         void TrimHistoryIfNeeded()
