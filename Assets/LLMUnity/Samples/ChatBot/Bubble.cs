@@ -18,6 +18,10 @@ namespace LLMUnitySamples
         public float bubbleOffset;
         public float bubbleWidth;
         public float bubbleHeight;
+        // VRMate: a border is drawn around the background only when borderWidth is above zero, so the other users of
+        // BubbleUI (tooltips, random messages, timers), which leave it at the default, keep their bubbles as they were.
+        public Color borderColor;
+        public float borderWidth;
     }
 
     public class RectTransformResizeHandler : MonoBehaviour
@@ -39,13 +43,20 @@ namespace LLMUnitySamples
     {
         protected GameObject bubbleObject;
         protected GameObject imageObject;
+        // VRMate: null when bubbleUI.borderWidth is not above zero.
+        protected GameObject borderObject;
         public BubbleUI bubbleUI;
         // VRMate: kept so that EnsureSortingOrder, which runs every frame for every bubble, does not look them up each time.
-        private Canvas textCanvas, imageCanvas;
+        private Canvas textCanvas, imageCanvas, borderCanvas;
 
         // VRMate: the intended orders are kept in one place, so the first write and the rewrite in EnsureSortingOrder agree.
         protected virtual int TextSortingOrder => 2;
         protected virtual int ImageSortingOrder => 1;
+        // VRMate: the border needs its own canvas to be drawn behind the background, which draws first in its own canvas.
+        // Not below 1: the chat panel's root canvas is at 0, and a border at 0 or less could fall behind the panel itself.
+        // For the chat bubbles this ties with the background; Unity then draws the border first, as it does the background
+        // before the text in the input field. ChatBotBubbleBorderTests checks this through renderOrder.
+        protected virtual int BorderSortingOrder => 1;
 
         public Bubble(Transform parent, BubbleUI ui, string name, string message)
         {
@@ -53,6 +64,7 @@ namespace LLMUnitySamples
             bubbleObject = CreateTextObject(parent, name, message, bubbleUI.bubbleWidth == -1, bubbleUI.bubbleHeight == -1);
             imageObject = CreateImageObject(bubbleObject.transform, "Image");
             SetBubblePosition(bubbleObject.GetComponent<RectTransform>(), imageObject.GetComponent<RectTransform>(), bubbleUI);
+            if (bubbleUI.borderWidth > 0) borderObject = CreateBorderObject(bubbleObject.transform, bubbleUI);
             SetSortingOrder(bubbleObject, imageObject);
         }
 
@@ -63,8 +75,10 @@ namespace LLMUnitySamples
         {
             if (textCanvas == null) textCanvas = bubbleObject.GetComponent<Canvas>();
             if (imageCanvas == null) imageCanvas = imageObject.GetComponent<Canvas>();
+            if (borderCanvas == null && borderObject != null) borderCanvas = borderObject.GetComponent<Canvas>();
             if (textCanvas.overrideSorting && textCanvas.sortingOrder == TextSortingOrder
-                && imageCanvas.overrideSorting && imageCanvas.sortingOrder == ImageSortingOrder) return;
+                && imageCanvas.overrideSorting && imageCanvas.sortingOrder == ImageSortingOrder
+                && (borderCanvas == null || (borderCanvas.overrideSorting && borderCanvas.sortingOrder == BorderSortingOrder))) return;
             SetSortingOrder(bubbleObject, imageObject);
         }
 
@@ -112,6 +126,28 @@ namespace LLMUnitySamples
             return imageObject;
         }
 
+        // VRMate: a sibling of the background with its own canvas, as a child of the background would be drawn over it.
+        // Anchored to the text like the background, so it follows the text's size without waiting for a layout pass.
+        GameObject CreateBorderObject(Transform parent, BubbleUI bubbleUI)
+        {
+            GameObject borderObject = new GameObject("Border", typeof(RectTransform), typeof(Image), typeof(Canvas));
+            borderObject.transform.SetParent(parent, false);
+            RectTransform borderRectTransform = borderObject.GetComponent<RectTransform>();
+            borderRectTransform.localScale = Vector3.one;
+            SyncParentRectTransform(borderRectTransform);
+            float outset = bubbleUI.textPadding + bubbleUI.borderWidth;
+            borderRectTransform.offsetMin = new Vector2(-outset, -outset);
+            borderRectTransform.offsetMax = new Vector2(outset, outset);
+
+            Image borderImage = borderObject.GetComponent<Image>();
+            borderImage.type = Image.Type.Sliced;
+            borderImage.sprite = bubbleUI.sprite;
+            borderImage.color = bubbleUI.borderColor;
+            // VRMate: the border reaches past the background, and those few pixels should not catch clicks meant for what is behind.
+            borderImage.raycastTarget = false;
+            return borderObject;
+        }
+
         void SetBubblePosition(RectTransform bubbleRectTransform, RectTransform imageRectTransform, BubbleUI bubbleUI)
         {
             // Set the position of the new bubble at the bottom
@@ -141,6 +177,12 @@ namespace LLMUnitySamples
             Canvas imageCanvas = imageObject.GetComponent<Canvas>();
             imageCanvas.overrideSorting = true;
             imageCanvas.sortingOrder = ImageSortingOrder;
+            if (borderObject != null)
+            {
+                Canvas borderCanvas = borderObject.GetComponent<Canvas>();
+                borderCanvas.overrideSorting = true;
+                borderCanvas.sortingOrder = BorderSortingOrder;
+            }
         }
 
         public void OnResize(EmptyCallback callback)
@@ -157,6 +199,12 @@ namespace LLMUnitySamples
         public RectTransform GetOuterRectTransform()
         {
             return imageObject.GetComponent<RectTransform>();
+        }
+
+        // VRMate: null when the bubble has no border.
+        public Image GetBorderImage()
+        {
+            return borderObject != null ? borderObject.GetComponent<Image>() : null;
         }
 
         public Vector2 GetSize()
