@@ -35,6 +35,16 @@ public class AvatarMouseTracking : MonoBehaviour
 
     public static Vector3 TrackedScreenPoint() => TargetScreenPoint ?? Input.mousePosition;
 
+    // Lets another component (VRMate's LookTarget, while thinking) turn only the eyes to fixed angles seen from the head:
+    // x is yaw (positive to the avatar's right), y is pitch (positive up), in degrees. A VRM 1.0 look-at takes them as
+    // they are; eye bones turn to Euler(-pitch, yaw, 0) under their parent, the head, each angle cut at
+    // eyeYawLimit/eyePitchLimit as when following a point. Following one point cannot do it,
+    // as the head turns until the eyes face it straight on. Angles against the body cannot either: near straight up,
+    // a small tilt of the animated head comes out many times over as a sideways angle seen from the head, and can move
+    // the eyes to the other side. While set, the head and spine ease back to the animated pose, and it wins over
+    // TargetScreenPoint; like a point, it runs the tracking even with enableMouseTracking off.
+    public static Vector2? FixedGaze;
+
     Animator animator;
     Camera mainCam;
 
@@ -123,7 +133,7 @@ public class AvatarMouseTracking : MonoBehaviour
 
     void LateUpdate()
     {
-        bool tracks = enableMouseTracking || TargetScreenPoint.HasValue;
+        bool tracks = enableMouseTracking || TargetScreenPoint.HasValue || FixedGaze.HasValue;
         if (!tracks || !mainCam || !animator) { wasTracking = false; StepVrmEye(false, 0f, 0f); return; }
         if (!wasTracking && !enableMouseTracking)
         {
@@ -165,13 +175,19 @@ public class AvatarMouseTracking : MonoBehaviour
     void DoHead()
     {
         if (!headBone || !headDriver) return;
-        var mouse = TrackedScreenPoint();
-        var world = mainCam.ScreenToWorldPoint(new Vector3(mouse.x, mouse.y, mainCam.nearClipPlane));
-        var dir = (world - headDriver.position).normalized;
-        var localDir = headDriver.parent.InverseTransformDirection(dir);
-        float yaw = Mathf.Clamp(Mathf.Atan2(localDir.x, localDir.z) * Mathf.Rad2Deg, -headYawLimit, headYawLimit);
-        float pitch = Mathf.Clamp(Mathf.Asin(localDir.y) * Mathf.Rad2Deg, -headPitchLimit, headPitchLimit);
-        headDriver.localRotation = Quaternion.Slerp(headDriver.localRotation, Quaternion.Euler(-pitch, yaw, 0), Time.deltaTime * headSmoothness);
+        // With a fixed gaze only the eyes turn: the driver eases to identity, which leaves the animated head.
+        var goal = Quaternion.identity;
+        if (!FixedGaze.HasValue)
+        {
+            var mouse = TrackedScreenPoint();
+            var world = mainCam.ScreenToWorldPoint(new Vector3(mouse.x, mouse.y, mainCam.nearClipPlane));
+            var dir = (world - headDriver.position).normalized;
+            var localDir = headDriver.parent.InverseTransformDirection(dir);
+            float yaw = Mathf.Clamp(Mathf.Atan2(localDir.x, localDir.z) * Mathf.Rad2Deg, -headYawLimit, headYawLimit);
+            float pitch = Mathf.Clamp(Mathf.Asin(localDir.y) * Mathf.Rad2Deg, -headPitchLimit, headPitchLimit);
+            goal = Quaternion.Euler(-pitch, yaw, 0);
+        }
+        headDriver.localRotation = Quaternion.Slerp(headDriver.localRotation, goal, Time.deltaTime * headSmoothness);
         var baseRot = headBone.localRotation;
         var delta = headDriver.localRotation * Quaternion.Inverse(headInitRot);
         headBone.localRotation = Quaternion.Slerp(baseRot, delta * baseRot, headBlend);
@@ -180,7 +196,8 @@ public class AvatarMouseTracking : MonoBehaviour
     void DoSpine()
     {
         if (!spineBone || !spineDriver) return;
-        float targetW = IsAllowed("Spine") ? 1f : 0f;
+        // A fixed gaze fades the spine out the same way a state without permission does.
+        float targetW = IsAllowed("Spine") && !FixedGaze.HasValue ? 1f : 0f;
         spineTrackingWeight = Mathf.MoveTowards(spineTrackingWeight, targetW, Time.deltaTime * spineFadeSpeed);
         float normY = Mathf.Clamp01(TrackedScreenPoint().x / Screen.width);
         float targetY = Mathf.Lerp(spineMinRotation, spineMaxRotation, normY);
@@ -198,6 +215,7 @@ public class AvatarMouseTracking : MonoBehaviour
 
     void DoEye()
     {
+        var gaze = FixedGazeAngles();
         var mouse = TrackedScreenPoint();
         var world = mainCam.ScreenToWorldPoint(new Vector3(mouse.x, mouse.y, mainCam.nearClipPlane));
         if (vrm10 && vrmLookAtTarget)
@@ -206,7 +224,9 @@ public class AvatarMouseTracking : MonoBehaviour
             // UniVRM's own function, so the angles follow the convention its look-at reads them in.
             if (vrm10.isActiveAndEnabled)
             {
-                var (yaw, pitch) = vrm10.Runtime.LookAt.CalculateYawPitchFromLookAtPosition(world);
+                // A fixed gaze is already in those angles: SetYawPitchManually takes them as seen from the look-at
+                // origin, a child of the head.
+                var (yaw, pitch) = gaze.HasValue ? (gaze.Value.x, gaze.Value.y) : vrm10.Runtime.LookAt.CalculateYawPitchFromLookAtPosition(world);
                 StepVrmEye(true, yaw, pitch);
             }
             return;
@@ -217,11 +237,29 @@ public class AvatarMouseTracking : MonoBehaviour
         var localDir = eyeCenter.parent.InverseTransformDirection(dir);
         float eyeYaw = Mathf.Clamp(Mathf.Atan2(localDir.x, localDir.z) * Mathf.Rad2Deg, -eyeYawLimit, eyeYawLimit);
         float eyePitch = Mathf.Clamp(Mathf.Asin(localDir.y) * Mathf.Rad2Deg, -eyePitchLimit, eyePitchLimit);
+        if (gaze.HasValue)
+        {
+            // Replaces the angles toward the point. A fixed gaze is already seen from the eye bones' parent, the head,
+            // which the eye rotation below is local to.
+            eyeYaw = Mathf.Clamp(gaze.Value.x, -eyeYawLimit, eyeYawLimit);
+            eyePitch = Mathf.Clamp(gaze.Value.y, -eyePitchLimit, eyePitchLimit);
+        }
         var eyeRot = Quaternion.Euler(-eyePitch, eyeYaw, 0f);
         leftEyeDriver.localRotation = Quaternion.Slerp(leftEyeDriver.localRotation, eyeRot, Time.deltaTime * eyeSmoothness);
         rightEyeDriver.localRotation = Quaternion.Slerp(rightEyeDriver.localRotation, eyeRot, Time.deltaTime * eyeSmoothness);
         leftEyeBone.localRotation = Quaternion.Slerp(leftEyeBone.localRotation, leftEyeDriver.localRotation, eyeBlend);
         rightEyeBone.localRotation = Quaternion.Slerp(rightEyeBone.localRotation, rightEyeDriver.localRotation, eyeBlend);
+    }
+
+    // FixedGaze, or null without one. A NaN or infinite angle counts as 0, as EyeGaze takes such a target: Mathf.Clamp
+    // passes NaN through, so the eye bones would get it otherwise.
+    Vector2? FixedGazeAngles()
+    {
+        if (!FixedGaze.HasValue) return null;
+        var g = FixedGaze.Value;
+        float yaw = float.IsNaN(g.x) || float.IsInfinity(g.x) ? 0f : g.x;
+        float pitch = float.IsNaN(g.y) || float.IsInfinity(g.y) ? 0f : g.y;
+        return new Vector2(yaw, pitch);
     }
 
     // InitEye sets the VRM 1.0 look-at to YawPitchValue, which reads only the values handed to it; the eyes stayed

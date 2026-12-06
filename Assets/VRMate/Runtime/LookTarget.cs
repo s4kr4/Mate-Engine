@@ -22,7 +22,8 @@ namespace VRMate
     /// WindowListsPerSecond times a second and only while the avatar looks or points (PointPlayer, through
     /// TryGetWindowPoint) at a window; both share that one listing and its schedule. Only their rectangles
     /// are kept, never their titles. In the editor, without a VRM 1.0 avatar or without a camera, the
-    /// avatar follows the cursor.
+    /// avatar follows the cursor. While SpeechPlayer is thinking, it also fixes the eyes up and to the avatar's
+    /// right, seen from the head (AvatarMouseTracking.FixedGaze), for a VRM 1.0 avatar only; the point is kept meanwhile.
     /// </summary>
     // After the components that pose the body in LateUpdate (IdlePlayer -60, WalkPlayer -55, MotionPlayer
     // -50), so the head is read where this frame shows it; before AvatarMouseTracking (LateUpdate, order 0),
@@ -33,6 +34,18 @@ namespace VRMate
     {
         // Windows move rarely next to a frame, and the head eases toward the point anyway.
         private const float WindowListsPerSecond = 4f;
+
+        // Where the eyes turn while thinking, seen from the head (AvatarMouseTracking.FixedGaze): up and to the
+        // avatar's right, the side of the hand at the chin. Mostly up and only a little to the side: the irises nearly
+        // fill the eye opening top to bottom, so the lids hide much of an upward turn and a wide sideways one would
+        // drown it out. The model's eye range maps 90 degrees to 12 to the side and 12 up, so the pupils come out at
+        // about 3 degrees right and 11 up within the eye, however the thinking motion turns or tilts the head.
+        // Just short of the full 90 up (about 11 of the model's 12 degrees); whether to use all of it is up to how it
+        // looks in the app.
+        // Design: VRMate docs/design/avatar.md (LookTarget) and decisions.md.
+        private const float ThinkingGazeYaw = 25f;
+        private const float ThinkingGazePitch = 85f;
+        private static readonly Vector2 ThinkingGaze = new Vector2(ThinkingGazeYaw, ThinkingGazePitch);
 
         // Only the few fixed kinds (resolve, list, client): never runs out of keys.
         private readonly WarnOnce warnings = new WarnOnce();
@@ -162,16 +175,23 @@ namespace VRMate
                     AvatarMouseTracking.TargetScreenPoint = null;
                     break;
             }
+
+            // Thinking fixes the eyes on top of the look above, which is kept as it is: once thinking ends, the
+            // avatar eases back to it. Only for a VRM 1.0 avatar, like the look.
+            var speech = SpeechPlayer.Instance;
+            AvatarMouseTracking.FixedGaze = speech != null && speech.IsThinking && head != null ? ThinkingGaze : (Vector2?)null;
         }
 
         private void OnDisable()
         {
             AvatarMouseTracking.TargetScreenPoint = null;
+            AvatarMouseTracking.FixedGaze = null;
         }
 
         private void OnDestroy()
         {
             AvatarMouseTracking.TargetScreenPoint = null;
+            AvatarMouseTracking.FixedGaze = null;
             if (Instance == this)
             {
                 Instance = null;

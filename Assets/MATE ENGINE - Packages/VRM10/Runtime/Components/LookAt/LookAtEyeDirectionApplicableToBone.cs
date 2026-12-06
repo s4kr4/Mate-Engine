@@ -21,18 +21,25 @@ namespace UniVRM10
         private readonly CurveMapper _verticalDown;
         private readonly CurveMapper _verticalUp;
         
-        public LookAtEyeDirectionApplicableToBone(Transform leftEye, Transform rightEye,
+        /// <param name="rootRotation">World rotation of the VRM root at the time this is created.</param>
+        public LookAtEyeDirectionApplicableToBone(Transform leftEye, Transform rightEye, Quaternion rootRotation,
             CurveMapper horizontalOuter, CurveMapper horizontalInner, CurveMapper verticalDown, CurveMapper verticalUp)
         {
+            // Mate-Engine: the yaw/pitch rotation must be applied in the model's (root's) axes, not in world axes.
+            // Mate-Engine turns the model root 180 degrees around Y to face the screen, and rotating in world axes
+            // then inverts pitch (passing "up" turned the eyes down as seen from the model).
+            // Conjugating with the root rotation (R * Euler * R^-1) keeps the original behaviour when R is identity.
+            var rootInverse = Quaternion.Inverse(rootRotation);
+
             _leftEye = leftEye;
             var leftEyeRotation = _leftEye.rotation;
-            _leftEyePreMultiplyRotation = _leftEye.localRotation * Quaternion.Inverse(leftEyeRotation);
-            _leftEyePostMultiplyRotation = leftEyeRotation;
+            _leftEyePreMultiplyRotation = _leftEye.localRotation * Quaternion.Inverse(leftEyeRotation) * rootRotation;
+            _leftEyePostMultiplyRotation = rootInverse * leftEyeRotation;
 
             _rightEye = rightEye;
             var rightEyeRotation = _rightEye.rotation;
-            _rightEyePreMultiplyRotation = _rightEye.localRotation * Quaternion.Inverse(rightEyeRotation);
-            _rightEyePostMultiplyRotation = rightEyeRotation;
+            _rightEyePreMultiplyRotation = _rightEye.localRotation * Quaternion.Inverse(rightEyeRotation) * rootRotation;
+            _rightEyePostMultiplyRotation = rootInverse * rightEyeRotation;
 
             _horizontalOuter = horizontalOuter;
             _horizontalInner = horizontalInner;
