@@ -55,7 +55,9 @@ namespace UniVRM10
             var rightEyeBone = humanoid.GetBoneTransform(HumanBodyBones.RightEye);
             if (_lookAt.LookAtType == LookAtType.bone && leftEyeBone != null && rightEyeBone != null)
             {
-                EyeDirectionApplicable = new LookAtEyeDirectionApplicableToBone(leftEyeBone, rightEyeBone, _lookAt.HorizontalOuter, _lookAt.HorizontalInner, _lookAt.VerticalDown, _lookAt.VerticalUp);
+                // Mate-Engine: pass the root rotation (the same value the look-at origin uses) so that the eye bones
+                // rotate in the model's axes even when the root is turned (Mate-Engine turns it 180 degrees around Y).
+                EyeDirectionApplicable = new LookAtEyeDirectionApplicableToBone(leftEyeBone, rightEyeBone, instance.transform.rotation, _lookAt.HorizontalOuter, _lookAt.HorizontalInner, _lookAt.VerticalDown, _lookAt.VerticalUp);
             }
             else
             {
