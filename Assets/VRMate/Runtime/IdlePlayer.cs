@@ -159,29 +159,59 @@ namespace VRMate
             DisposeAvatarPose();
         }
 
+        /// <summary>
+        /// Reads the avatar's pose once, blends every shown layer onto it in memory in order, and writes it
+        /// once. A layer that read back the pose an earlier layer had just written would blend from that
+        /// write's SetHumanPose round-trip error, and the legs would jump where a cross-fade starts.
+        /// </summary>
         private void ApplyLayers()
         {
             var count = sequence.LayerCount;
-            for (var i = 0; i < count; i++)
+            var first = 0;
+            VrmaClip clip = null;
+            while (first < count && !TryGetShown(sequence.GetLayer(first), out clip))
             {
-                var layer = sequence.GetLayer(i);
-                VrmaClip clip;
-                if (!(layer.Weight > 0f || layer.LowerWeight > 0f) || !clips.TryGetValue(layer.Token, out clip))
+                first++;
+            }
+
+            if (first == count)
+            {
+                // Nothing shows: upstream's pose is neither read nor written.
+                return;
+            }
+
+            try
+            {
+                avatarPose.GetHumanPose(ref targetPose);
+                for (var i = first; i < count; i++)
                 {
-                    continue;
+                    var layer = sequence.GetLayer(i);
+                    VrmaClip shown;
+                    if (!TryGetShown(layer, out shown))
+                    {
+                        continue;
+                    }
+
+                    clip = shown;
+                    VrmaClipLoader.Sample(clip, layer.Time, ref sourcePose);
+                    VrmaClipLoader.BlendPose(ref targetPose, ref sourcePose, layer.Weight, layer.LowerWeight);
                 }
 
-                try
-                {
-                    VrmaClipLoader.ApplyPose(avatarPose, clip, layer.Time, layer.Weight, layer.LowerWeight, ref targetPose, ref sourcePose);
-                }
-                catch (Exception e)
-                {
-                    // Skipping the rest of this frame leaves the body to the Animator until the next one.
-                    WarnApply(clip, e);
-                    return;
-                }
+                avatarPose.SetHumanPose(ref targetPose);
             }
+            catch (Exception e)
+            {
+                // Nothing is written this frame, so the body is the Animator's until the next one. A failed
+                // read is put down to the first shown clip, anything later to the clip being sampled or blended.
+                WarnApply(clip, e);
+            }
+        }
+
+        /// <summary>The loaded clip of a layer that shows this frame; false for a layer at weight 0 or whose clip is not loaded.</summary>
+        private bool TryGetShown(IdleLayer layer, out VrmaClip clip)
+        {
+            clip = null;
+            return (layer.Weight > 0f || layer.LowerWeight > 0f) && clips.TryGetValue(layer.Token, out clip);
         }
 
         private BodyReach Reach()
