@@ -78,19 +78,28 @@ namespace VRMate
         {
             Sample(motion, time, ref sourcePose);
             avatarPose.GetHumanPose(ref targetPose);
+            BlendPose(ref targetPose, ref sourcePose, upperWeight, lowerWeight);
+            avatarPose.SetHumanPose(ref targetPose);
+        }
 
-            var muscles = targetPose.muscles;
-            PoseBlend.Blend(muscles, sourcePose.muscles, UpperMuscles(), upperWeight, lowerWeight);
-            targetPose.muscles = muscles;
+        /// <summary>
+        /// The blend of the two-weight ApplyPose without touching an avatar: moves target toward source,
+        /// the upper body's muscles by upperWeight and the other muscles and the body's position and
+        /// rotation by lowerWeight, each clamped to 0..1. Whatever is at weight 0 keeps its value bit for
+        /// bit, and source is left as it was. Several clips blended onto one pose this way need a single
+        /// read and write of the avatar, so no clip sees SetHumanPose's round-trip error from another.
+        /// </summary>
+        public static void BlendPose(ref HumanPose target, ref HumanPose source, float upperWeight, float lowerWeight)
+        {
+            PoseBlend.Blend(target.muscles, source.muscles, UpperMuscles(), upperWeight, lowerWeight);
 
-            // Weight 0 leaves the body where upstream put it instead of passing it through Slerp.
+            // Weight 0 leaves the body where upstream put it instead of passing it through Slerp. Slerp and
+            // Lerp clamp a weight above 1 themselves.
             if (lowerWeight > 0f)
             {
-                targetPose.bodyRotation = Quaternion.Slerp(targetPose.bodyRotation, sourcePose.bodyRotation, lowerWeight);
-                targetPose.bodyPosition = Vector3.Lerp(targetPose.bodyPosition, sourcePose.bodyPosition, lowerWeight);
+                target.bodyRotation = Quaternion.Slerp(target.bodyRotation, source.bodyRotation, lowerWeight);
+                target.bodyPosition = Vector3.Lerp(target.bodyPosition, source.bodyPosition, lowerWeight);
             }
-
-            avatarPose.SetHumanPose(ref targetPose);
         }
 
         /// <summary>
@@ -150,7 +159,8 @@ namespace VRMate
             return upperMuscles;
         }
 
-        private static void Sample(VrmaClip motion, float time, ref HumanPose sourcePose)
+        /// <summary>Poses the clip's hidden humanoid at time and reads its pose into sourcePose; the avatar is not touched.</summary>
+        internal static void Sample(VrmaClip motion, float time, ref HumanPose sourcePose)
         {
             motion.Clip.SampleAnimation(motion.Root, Mathf.Min(time, motion.Clip.length));
             motion.Pose.GetHumanPose(ref sourcePose);
