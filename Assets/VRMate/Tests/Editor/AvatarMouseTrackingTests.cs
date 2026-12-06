@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.Serialization;
 using NUnit.Framework;
 using UnityEditor.Animations;
 using UnityEngine;
@@ -17,6 +18,9 @@ namespace VRMate.Tests
     /// Animator 役の姿勢は毎フレームの LateUpdate の前にテストが書く（追従はその時点の回転に左から掛ける）。
     /// 追う先の点（静的な TargetScreenPoint）を設定するテストは、カーソルがどこにあっても結果が変わらないよう、
     /// 画面の外の遠い点を使う。TargetScreenPoint は静的なので、各テストの前後で外す。
+    /// 頭から見た目の向きを固定する入口（静的な FixedGaze。Vector2? で、x が左右・y が上下の度）も、各テストの前後で外す。
+    /// VRM 1.0 の目の経路は、UniVRM の保持場所（Vrm10Instance.m_runtime と Vrm10Runtime.LookAt）に、
+    /// 目の原点（LookAtOriginTransform）だけを持つ Vrm10RuntimeLookAt を入れて動かし、SetYawPitchManually で渡された角度（LookAtInput）を読む。
     /// </summary>
     public class AvatarMouseTrackingTests
     {
@@ -89,18 +93,37 @@ namespace VRMate.Tests
             public Transform Head;
             public Transform LeftEye;
             public Transform RightEye;
+
+            // VRM 1.0 の目の経路で組んだときだけ入る
+            public UniVRM10.Vrm10RuntimeLookAt LookAt;
+            public Transform EyeOrigin;
         }
+
+        // 偽の Vrm10Runtime を入れた Vrm10Instance（偽物は Dispose できないので、壊す前に外す）
+        private readonly List<UniVRM10.Vrm10Instance> vrm10Instances = new List<UniVRM10.Vrm10Instance>();
 
         [SetUp]
         public void SetUp()
         {
             ClearTargetIfPresent();
+            ClearGazeIfPresent();
         }
 
         [TearDown]
         public void TearDown()
         {
             ClearTargetIfPresent();
+            ClearGazeIfPresent();
+
+            foreach (var instance in vrm10Instances)
+            {
+                if (instance != null)
+                {
+                    typeof(UniVRM10.Vrm10Instance).GetField("m_runtime", Members)?.SetValue(instance, null);
+                }
+            }
+
+            vrm10Instances.Clear();
 
             // GameObject（追従が作る driver を含む）を先に消し、Avatar と Controller はその後に消す
             foreach (var o in created)
@@ -134,7 +157,19 @@ namespace VRMate.Tests
             return new Quaternion(-q.x, -q.y, -q.z, -q.w);
         }
 
-        /// <summary>名前の付いた姿勢。"animating" はフレームごとに別の姿勢を返し、最後のフレーム（Frames - 1）は "measured" になる。</summary>
+        /// <summary>
+        /// 考え中のモーション think_1_chin の頭（aruka の idle_motion.py の clip_think）を首と頭の積にしたもの。
+        /// 手の側（本人の右）へ約 6° 傾け、右へ約 5°・上へ約 5° 向ける。骨組みの軸では、AngleAxis(-θ, forward) が頭の上を本人の右へ倒し、
+        /// AngleAxis(θ, up) が顔を右へ、AngleAxis(-θ, right) が顔を上へ向ける。
+        /// </summary>
+        private static readonly Quaternion ThinkChinHead =
+            Quaternion.AngleAxis(-2.4f, Vector3.forward) * Quaternion.AngleAxis(2f, Vector3.up) * Quaternion.AngleAxis(-2f, Vector3.right)
+            * Quaternion.AngleAxis(-3.6f, Vector3.forward) * Quaternion.AngleAxis(3f, Vector3.up) * Quaternion.AngleAxis(-3f, Vector3.right);
+
+        /// <summary>
+        /// 名前の付いた姿勢。"animating" はフレームごとに別の姿勢を返し、最後のフレーム（Frames - 1）は "measured" になる。
+        /// "thinkChin"・"tiltedFar"・"tiltedFarOther" は、頭が体と違う向きに傾いた姿勢。
+        /// </summary>
         private static Pose PoseNamed(string name, int frame)
         {
             switch (name)
@@ -173,6 +208,22 @@ namespace VRMate.Tests
                         case 1: return PoseNamed("quarterTurn", frame);
                         default: return PoseNamed("measured", frame);
                     }
+                case "thinkChin":
+                    return Uniform(Quaternion.identity, Quaternion.identity, Quaternion.identity, ThinkChinHead);
+                case "tiltedFar":
+                    // 背骨を少し曲げ、頭を本人の右へ 20° 傾けて、右へ 15°・上へ 10° 向ける
+                    return Uniform(
+                        Quaternion.Euler(4f, -10f, 5f),
+                        Quaternion.Euler(-3f, 6f, 2f),
+                        Quaternion.identity,
+                        Quaternion.AngleAxis(-20f, Vector3.forward) * Quaternion.AngleAxis(15f, Vector3.up) * Quaternion.AngleAxis(-10f, Vector3.right));
+                case "tiltedFarOther":
+                    // 頭を本人の左へ 20° 傾けて、左へ 30°・下へ 10° 向ける
+                    return Uniform(
+                        Quaternion.identity,
+                        Quaternion.identity,
+                        Quaternion.identity,
+                        Quaternion.AngleAxis(20f, Vector3.forward) * Quaternion.AngleAxis(-30f, Vector3.up) * Quaternion.AngleAxis(10f, Vector3.right));
                 default:
                     throw new ArgumentException("知らない姿勢: " + name);
             }
@@ -1123,6 +1174,1024 @@ namespace VRMate.Tests
             var left = AngleDegrees(Advance(StartSmoothRig(true), true, FarLeft, Frames).Head, pose.Head);
             var right = AngleDegrees(Advance(StartSmoothRig(true), true, FarRight, Frames).Head, pose.Head);
             return left >= right ? FarLeft : FarRight;
+        }
+
+        // ---- 目の向きを頭に対して固定するとき（FixedGaze） ----
+
+        // 考え中に LookTarget が書く向き（本人の右へ 25°、上へ 85°）
+        private static readonly Vector2 ThinkingGaze = new Vector2(25f, 85f);
+
+        // 頭の骨から見た目の中心（Eyes の 2 つの目の中点）。VRM 1.0 の目の原点（LookAtOriginTransform）をここに置く
+        private static readonly Vector3 EyeCenterInHead = new Vector3(0f, 0.06f, 0.08f);
+
+        private const double DirectionToleranceDegrees = 0.05;
+
+        // 1 フレームの変化が、寄る前と寄りきった後の差のこの割合を超えたら、跳ねたとみなす。
+        // なめらかさは 1 フレームで残りの半分（背骨の重みは 0.25）だけ寄る値にするので、跳ねなければ 0.5 以下に収まる
+        private const double JumpFraction = 0.6;
+
+        // すぐ寄る設定（Immediate）で、寄りきったあとの様子を見るまでのフレーム数
+        private const int SettleFrames = 10;
+
+        [Test]
+        [Description("FixedGaze は、外から読み書きできる public static な Vector2? の入口で、外すと null に戻る")]
+        public void FixedGaze_IsPublicStaticNullableVector2_ThatCanBeSetAndCleared()
+        {
+            var gaze = new Vector2(-12.5f, 33.25f);
+
+            SetGaze(gaze);
+            Assert.That(GetGaze(), Is.EqualTo((Vector2?)gaze), "設定した向き");
+
+            SetGaze(null);
+            Assert.That(GetGaze(), Is.Null, "外したあと");
+        }
+
+        [TestCase("measured", "farLeft", true)]
+        [TestCase("animating", "cursor", true)]
+        [TestCase("quarterTurn", "farRight", true)]
+        [TestCase("measured", "farRight", false)]
+        [Description("FixedGaze がある間、頭の追従の向きは単位回転へ寄り、頭はアニメーションの姿勢になる")]
+        public void LateUpdate_EasesHeadDriverToIdentityAndLeavesAnimatedHead_WhileFixedGazeIsSet(string framePose, string target, bool mouseTracking)
+        {
+            var configure = WithTracking(mouseTracking, null);
+
+            // FixedGaze が無ければ、同じ姿勢と追う先で頭は回る（追従が止まったことを見分ける前提）
+            var free = StartGazeRig(Quaternion.identity, false, configure);
+            var freeWritten = default(Pose);
+            for (var frame = 0; frame < Frames; frame++)
+            {
+                freeWritten = PoseNamed(framePose, frame);
+                FrameWithoutGaze(free, freeWritten, TargetNamed(target));
+            }
+
+            var turned = AngleDegrees(free.Head.localRotation, freeWritten.Head);
+            Assert.That(turned, Is.GreaterThan(1.0), "ハーネス: FixedGaze が無くても頭が回らず、追従が止まったことを見分けられない: " + turned.ToString("F4") + "°");
+
+            var rig = StartGazeRig(Quaternion.identity, false, configure);
+            var written = default(Pose);
+            for (var frame = 0; frame < Frames; frame++)
+            {
+                written = PoseNamed(framePose, frame);
+                Frame(rig, written, TargetNamed(target), ThinkingGaze);
+            }
+
+            var driver = Get(rig.Tracking, "headDriver") as Transform;
+            Assert.That(driver, Is.Not.Null, "AvatarMouseTracking の headDriver が無い");
+            var driverAngle = AngleDegrees(Quaternion.identity, driver.localRotation);
+            var head = AngleDegrees(rig.Head.localRotation, written.Head);
+            Assert.That(driverAngle, Is.LessThanOrEqualTo(ToleranceDegrees), "頭の追従の向き（headDriver）の、単位回転からのずれ " + driverAngle.ToString("F4") + "°");
+            Assert.That(head, Is.LessThanOrEqualTo(ToleranceDegrees),
+                "頭の、Animator の姿勢からのずれ " + head.ToString("F4") + "°（FixedGaze が無いときに回った角度 " + turned.ToString("F4") + "°）");
+        }
+
+        [TestCase("measured", "farLeft", true)]
+        [TestCase("animating", "farRight", true)]
+        [TestCase("identity", "cursor", true)]
+        [TestCase("measured", "farLeft", false)]
+        [Description("FixedGaze がある間、背骨の追従の重みは 0 へ寄る")]
+        public void LateUpdate_FadesSpineTrackingWeightToZero_WhileFixedGazeIsSet(string framePose, string target, bool mouseTracking)
+        {
+            var configure = WithTracking(mouseTracking, TurnEverything);
+
+            // FixedGaze が無ければ、同じ姿勢と追う先で背骨は回る
+            var free = StartGazeRig(Quaternion.identity, false, configure);
+            var freeWritten = default(Pose);
+            for (var frame = 0; frame < Frames; frame++)
+            {
+                freeWritten = PoseNamed(framePose, frame);
+                FrameWithoutGaze(free, freeWritten, TargetNamed(target));
+            }
+
+            var turned = AngleDegrees(free.Spine.localRotation, freeWritten.Spine);
+            Assert.That(turned, Is.GreaterThan(1.0), "ハーネス: FixedGaze が無くても背骨が回らず、重みが 0 へ寄ったことを見分けられない: " + turned.ToString("F4") + "°");
+
+            var rig = StartGazeRig(Quaternion.identity, false, configure);
+            var written = default(Pose);
+            for (var frame = 0; frame < Frames; frame++)
+            {
+                written = PoseNamed(framePose, frame);
+                Frame(rig, written, TargetNamed(target), ThinkingGaze);
+            }
+
+            var weight = Get(rig.Tracking, "spineTrackingWeight");
+            Assert.That(weight, Is.InstanceOf<float>(), "AvatarMouseTracking の spineTrackingWeight が float でない");
+            Assert.That((float)weight, Is.EqualTo(0f).Within(1e-6f), "背骨の追従の重み");
+
+            var spine = AngleDegrees(rig.Spine.localRotation, written.Spine);
+            var chest = AngleDegrees(rig.Chest.localRotation, written.Chest);
+            var upperChest = AngleDegrees(rig.UpperChest.localRotation, written.UpperChest);
+            Assert.That(Math.Max(spine, Math.Max(chest, upperChest)), Is.LessThanOrEqualTo(ToleranceDegrees),
+                "Animator の姿勢からのずれ: " + Describe("Spine", spine) + ", " + Describe("Chest", chest) + ", " + Describe("UpperChest", upperChest)
+                + "（FixedGaze が無いときに背骨が回った角度 " + turned.ToString("F4") + "°）");
+        }
+
+        // 頭の姿勢（framePose）とアバターの向き（avatarName）を変えても、目は頭から見て FixedGaze の向きを向く。
+        // "identity" は頭が体と同じ向きの姿勢、"thinkChin" は考え中のモーションの頭、"tiltedFar"・"tiltedFarOther" はそれより大きな傾きと回転
+        [TestCase(45f, 70f, "front", "identity", "cursor")]
+        [TestCase(20f, -45f, "tilted", "identity", "farRight")]
+        [TestCase(25f, 85f, "front", "thinkChin", "farLeft")]
+        [TestCase(45f, 70f, "turned", "thinkChin", "farLeft")]
+        [TestCase(25f, 85f, "tilted", "tiltedFar", "farRight")]
+        [TestCase(-30f, -20f, "turned", "tiltedFar", "cursor")]
+        [TestCase(0f, 0f, "tilted", "tiltedFarOther", "farLeft")]
+        [TestCase(-30f, -20f, "front", "measured", "cursor")]
+        [TestCase(20f, -45f, "turned", "animating", "farRight")]
+        [Description("FixedGaze がある間、目は頭から見て FixedGaze の向きを向き、体や頭の向き・傾き、カーソルや TargetScreenPoint の点に左右されない（目の骨で動かすアバター）")]
+        public void LateUpdate_TurnsEyeBonesToFixedGazeSeenFromHead_WhileFixedGazeIsSet(float x, float y, string avatarName, string framePose, string target)
+        {
+            var avatar = AvatarRotationNamed(avatarName);
+            var gaze = new Vector2(x, y);
+            var expected = GazeInHead(gaze);
+
+            // FixedGaze が無ければ、目は追う先の方を向き、頭から見た固定の向きとは別の向きになる
+            var free = StartGazeRig(avatar, false, null);
+            for (var frame = 0; frame < Frames; frame++)
+            {
+                FrameWithoutGaze(free, PoseNamed(framePose, frame), TargetNamed(target));
+            }
+
+            var freeApart = Math.Min(DirectionDegrees(EyeSeenFromHead(free, free.LeftEye), expected), DirectionDegrees(EyeSeenFromHead(free, free.RightEye), expected));
+            Assert.That(freeApart, Is.GreaterThan(1.0), "ハーネス: FixedGaze が無くても目が固定の向きを向いており、追う先を見ていないことを見分けられない: " + freeApart.ToString("F4") + "°");
+
+            var rig = StartGazeRig(avatar, false, null);
+            for (var frame = 0; frame < Frames; frame++)
+            {
+                Frame(rig, PoseNamed(framePose, frame), TargetNamed(target), gaze);
+            }
+
+            AssertLooksAtGaze(rig, gaze, "FixedGaze (" + x + ", " + y + ")、アバター " + avatarName + "、頭の姿勢 " + framePose + " の間（追う先 " + target
+                + "、追う先を見たときの差 " + freeApart.ToString("F4") + "°）");
+        }
+
+        // 目の上限は本家の既定値（左右・上下とも 12°）にする
+        [TestCase(25f, 85f, "front", "identity")]
+        [TestCase(8f, -30f, "turned", "identity")]
+        [TestCase(25f, 85f, "turned", "thinkChin")]
+        [TestCase(8f, -30f, "front", "thinkChin")]
+        [TestCase(25f, 85f, "tilted", "tiltedFar")]
+        [TestCase(0f, 0f, "tilted", "tiltedFarOther")]
+        [Description("目の骨で動かすアバターでは、FixedGaze の左右・上下の角度を、それぞれ本家の目の上限で切った向きを、頭から見て向く")]
+        public void LateUpdate_TurnsEyeBonesToFixedGazeClampedByEyeLimits_WhileFixedGazeIsSet(float x, float y, string avatarName, string framePose)
+        {
+            const float limit = 12f;
+            var avatar = AvatarRotationNamed(avatarName);
+            var gaze = new Vector2(x, y);
+            var clamped = new Vector2(Mathf.Clamp(x, -limit, limit), Mathf.Clamp(y, -limit, limit));
+
+            Action<Component> limits = tracking =>
+            {
+                Set(tracking, "eyeYawLimit", limit);
+                Set(tracking, "eyePitchLimit", limit);
+            };
+
+            // FixedGaze が無ければ、目は左の遠い点の方を向き、切った向きとは別の向きになる
+            var free = StartGazeRig(avatar, false, limits);
+            for (var frame = 0; frame < Frames; frame++)
+            {
+                FrameWithoutGaze(free, PoseNamed(framePose, frame), FarLeft);
+            }
+
+            var expected = GazeInHead(clamped);
+            var freeApart = Math.Min(DirectionDegrees(EyeSeenFromHead(free, free.LeftEye), expected), DirectionDegrees(EyeSeenFromHead(free, free.RightEye), expected));
+            Assert.That(freeApart, Is.GreaterThan(1.0), "ハーネス: FixedGaze が無くても目が切った向きを向いており、追う先を見ていないことを見分けられない: " + freeApart.ToString("F4") + "°");
+
+            var rig = StartGazeRig(avatar, false, limits);
+            for (var frame = 0; frame < Frames; frame++)
+            {
+                Frame(rig, PoseNamed(framePose, frame), FarLeft, gaze);
+            }
+
+            AssertLooksAtGaze(rig, clamped, "FixedGaze (" + x + ", " + y + ") を上限 " + limit + "° で切った向き、アバター " + avatarName + "、頭の姿勢 " + framePose);
+        }
+
+        // VRM 1.0 の経路には本家の目の上限を掛けない（モデルの range map に任せる）。上限は本家の既定値（12°）にして、切られていないことも確かめる
+        [TestCase(45f, 70f, "front", "identity", "farRight")]
+        [TestCase(20f, -45f, "tilted", "identity", "farLeft")]
+        [TestCase(45f, 70f, "turned", "thinkChin", "cursor")]
+        [TestCase(25f, 85f, "front", "thinkChin", "farLeft")]
+        [TestCase(-30f, -20f, "tilted", "tiltedFar", "farLeft")]
+        [TestCase(0f, 0f, "turned", "tiltedFarOther", "farRight")]
+        [TestCase(25f, 85f, "front", "measured", "farLeft")]
+        [TestCase(-150f, 100f, "front", "identity", "cursor")]
+        [Description("FixedGaze がある間、VRM 1.0 の目には FixedGaze の左右・上下の角度がそのまま渡り、体や頭の向き・傾き、カーソルや TargetScreenPoint の点に左右されない")]
+        public void LateUpdate_HandsFixedGazeAsIsToVrm10Eyes_WhileFixedGazeIsSet(float x, float y, string avatarName, string framePose, string target)
+        {
+            var avatar = AvatarRotationNamed(avatarName);
+            var gaze = new Vector2(x, y);
+            Action<Component> defaultEyeLimits = tracking =>
+            {
+                Set(tracking, "eyeYawLimit", 12f);
+                Set(tracking, "eyePitchLimit", 12f);
+            };
+
+            // FixedGaze が無ければ、目は追う先の方を向き、固定の角度とは別の角度になる
+            var free = StartGazeRig(avatar, true, defaultEyeLimits);
+            AssertVrm10EyesFollow(free);
+            for (var frame = 0; frame < Frames; frame++)
+            {
+                FrameWithoutGaze(free, PoseNamed(framePose, frame), TargetNamed(target));
+            }
+
+            var freeInput = free.LookAt.LookAtInput.YawPitch;
+            Assert.That(freeInput.HasValue, Is.True, "ハーネス: FixedGaze が無いときに、VRM 1.0 の目に角度が渡されていない");
+            var freeEye = new Vector2(freeInput.Value.Yaw, freeInput.Value.Pitch);
+            var freeApart = Distance(freeEye, gaze);
+            Assert.That(freeApart, Is.GreaterThan(1.0),
+                "ハーネス: FixedGaze が無くても VRM 1.0 の目が固定の角度を向いており、追う先を見ていないことを見分けられない: 目 ("
+                + freeEye.x.ToString("F4") + ", " + freeEye.y.ToString("F4") + ")");
+
+            var rig = StartGazeRig(avatar, true, defaultEyeLimits);
+            AssertVrm10EyesFollow(rig);
+
+            for (var frame = 0; frame < Frames; frame++)
+            {
+                Frame(rig, PoseNamed(framePose, frame), TargetNamed(target), gaze);
+            }
+
+            AssertLooksAtGaze(rig, gaze, "FixedGaze (" + x + ", " + y + ")、アバター " + avatarName + "、頭の姿勢 " + framePose + " の間（追う先 " + target
+                + "、追う先を見たときの差 " + freeApart.ToString("F4") + "°）");
+        }
+
+        [TestCase("front", "cursor")]
+        [TestCase("front", "farLeft")]
+        [TestCase("turned", "farLeft")]
+        [Description("考え中の向き (25, 85) で、頭が think_1_chin のように手の側（本人の右）へ傾いて右上を向いていても、VRM 1.0 の目に渡る左右の角度は本人の右（正）、上下の角度は上（正）になる")]
+        public void LateUpdate_HandsYawToAvatarsRightAndPitchUpToVrm10Eyes_ForThinkingGazeWithThinkChinHead(string avatarName, string target)
+        {
+            var avatar = AvatarRotationNamed(avatarName);
+            var rig = StartGazeRig(avatar, true, null);
+            AssertVrm10EyesFollow(rig);
+
+            for (var frame = 0; frame < Frames; frame++)
+            {
+                Frame(rig, PoseNamed("thinkChin", frame), TargetNamed(target), ThinkingGaze);
+            }
+
+            // 頭が、体から見て本人の右へ傾き、右上を向いていること（考え中のモーションの頭を再現できている前提）
+            var headInBody = Quaternion.Inverse(avatar) * rig.Head.rotation;
+            var headUp = headInBody * Vector3.up;
+            var headFront = headInBody * Vector3.forward;
+            Assert.That(headUp.x, Is.GreaterThan(0.05f), "ハーネス: 頭の上が本人の右へ傾いていない: " + headUp.ToString("F4"));
+            Assert.That(headFront.x, Is.GreaterThan(0.05f), "ハーネス: 顔が本人の右を向いていない: " + headFront.ToString("F4"));
+            Assert.That(headFront.y, Is.GreaterThan(0.05f), "ハーネス: 顔が上を向いていない: " + headFront.ToString("F4"));
+
+            var input = rig.LookAt.LookAtInput.YawPitch;
+            Assert.That(input.HasValue, Is.True, "VRM 1.0 の目に角度が渡されていない");
+            Assert.That(input.Value.Yaw, Is.GreaterThan(0f), "VRM 1.0 の目に渡された左右の角度（正が本人の右）: " + input.Value.Yaw.ToString("F4"));
+            Assert.That(input.Value.Pitch, Is.GreaterThan(0f), "VRM 1.0 の目に渡された上下の角度（正が上）: " + input.Value.Pitch.ToString("F4"));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        [Description("FixedGaze は、マウス追従の設定がオフでも効く")]
+        public void LateUpdate_UsesFixedGaze_WhenMouseTrackingIsOff(bool vrm10)
+        {
+            var avatar = AvatarRotationNamed("turned");
+            if (vrm10)
+            {
+                AssertVrm10EyesFollow(StartGazeRig(avatar, true, WithTracking(false, null)));
+            }
+
+            var rig = StartGazeRig(avatar, vrm10, WithTracking(false, TurnEverything));
+            var written = PoseNamed("measured", 0);
+            for (var frame = 0; frame < SettleFrames; frame++)
+            {
+                Frame(rig, written, null, ThinkingGaze);
+            }
+
+            AssertLooksAtGaze(rig, ThinkingGaze, "マウス追従がオフで、追う点も無いとき");
+            AssertSame(Read(rig), written, "マウス追従がオフで、追う点も無いときの、頭と背骨の Animator の姿勢からのずれ");
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        [Description("FixedGaze は、マウス追従の設定が途中で切り替わっても効き続ける")]
+        public void LateUpdate_KeepsFixedGaze_WhileMouseTrackingIsSwitched(bool vrm10)
+        {
+            var avatar = AvatarRotationNamed("tilted");
+            if (vrm10)
+            {
+                AssertVrm10EyesFollow(StartGazeRig(avatar, true, null));
+            }
+
+            var rig = StartGazeRig(avatar, vrm10, TurnEverything);
+            var written = PoseNamed("identity", 0);
+            for (var frame = 0; frame < Frames / 4; frame++)
+            {
+                // 3 フレームごとにオンとオフを入れ替える
+                var on = frame / 3 % 2 == 0;
+                Set(rig.Tracking, "enableMouseTracking", on);
+                Frame(rig, written, null, ThinkingGaze);
+
+                var because = "frame " + frame + "（マウス追従 " + (on ? "オン" : "オフ") + "）";
+                AssertLooksAtGaze(rig, ThinkingGaze, because);
+                AssertSame(Read(rig), written, because + " の、頭と背骨の Animator の姿勢からのずれ");
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        [Description("目の追従が許可されていない状態では、FixedGaze があっても目は正面へ戻る")]
+        public void LateUpdate_ReturnsEyesToFront_WhenEyeTrackingIsNotAllowedEvenWithFixedGaze(bool vrm10)
+        {
+            var avatar = AvatarRotationNamed("turned");
+            if (vrm10)
+            {
+                AssertVrm10EyesFollow(StartGazeRig(avatar, true, null));
+            }
+
+            var rig = StartGazeRig(avatar, vrm10, null);
+            var written = PoseNamed("identity", 0);
+            for (var frame = 0; frame < SettleFrames; frame++)
+            {
+                Frame(rig, written, FarLeft, ThinkingGaze);
+            }
+
+            // 許可されている間は固定の向きを向いている（正面へ戻ったことを見分ける前提）
+            AssertLooksAtGaze(rig, ThinkingGaze, "目の追従が許可されている間");
+
+            SetAllowed(rig, "allowEye", false);
+            for (var frame = 0; frame < SettleFrames; frame++)
+            {
+                Frame(rig, written, FarLeft, ThinkingGaze);
+            }
+
+            Assert.That((bool)Call(rig.Tracking, "IsAllowed", "Eye"), Is.False, "ハーネス: 目の追従の許可を外せていない");
+            if (vrm10)
+            {
+                var eye = VrmEye(rig);
+                Assert.That(Math.Max(Math.Abs(eye.x), Math.Abs(eye.y)), Is.LessThanOrEqualTo(DirectionToleranceDegrees),
+                    "許可を外したあと、VRM 1.0 の目に渡された角度 (" + eye.x.ToString("F4") + ", " + eye.y.ToString("F4") + ")");
+            }
+            else
+            {
+                var left = AngleDegrees(Quaternion.identity, rig.LeftEye.localRotation);
+                var right = AngleDegrees(Quaternion.identity, rig.RightEye.localRotation);
+                Assert.That(Math.Max(left, right), Is.LessThanOrEqualTo(ToleranceDegrees),
+                    "許可を外したあとの、目の骨の Animator の姿勢（正面）からのずれ: 左目 " + left.ToString("F4") + "°, 右目 " + right.ToString("F4") + "°");
+            }
+        }
+
+        [TestCase("cursorOn")]
+        [TestCase("farLeftOn")]
+        [TestCase("farRightOff")]
+        [Description("FixedGaze を設定すると、頭・背骨・目は本家のなめらかさで、追従を足さない姿勢と固定の向きへ寄り、1 フレームで跳ねない")]
+        public void LateUpdate_ApproachesFixedGazeSmoothly_WhenFixedGazeIsSet(string next)
+        {
+            var transition = RunGazeTransition(next, Frames, false);
+            var settled = transition.Gazing.Last();
+            var range = Differences(transition.Follow, settled, false);
+            AssertRangeVisible(range, "追う先を追う様子と FixedGaze へ寄りきった様子の間");
+
+            AssertNoJump(transition.Follow, transition.Gazing, range, false, "FixedGaze を設定したあと");
+
+            AssertSame(settled.Body, PoseNamed("identity", 0), "寄りきったあとの、頭と背骨の Animator の姿勢からのずれ");
+            var expected = GazeInHead(ThinkingGaze);
+            var left = DirectionDegrees(settled.LeftEye * Vector3.forward, expected);
+            var right = DirectionDegrees(settled.RightEye * Vector3.forward, expected);
+            Assert.That(Math.Max(left, right), Is.LessThanOrEqualTo(DirectionToleranceDegrees),
+                "寄りきったあとの目の、FixedGaze の向きとの差: 左目 " + left.ToString("F4") + "°, 右目 " + right.ToString("F4") + "°");
+        }
+
+        [TestCase("cursorOn", 1)]
+        [TestCase("cursorOn", 3)]
+        [TestCase("cursorOn", Frames)]
+        [TestCase("farLeftOn", 1)]
+        [TestCase("farLeftOn", 3)]
+        [TestCase("farLeftOn", Frames)]
+        [TestCase("farRightOff", 1)]
+        [TestCase("farRightOff", 3)]
+        [TestCase("farRightOff", Frames)]
+        [Description("FixedGaze が外れると、頭・背骨・目は、外れたあとの追う先へなめらかに戻り、1 フレームで跳ねない")]
+        public void LateUpdate_ReturnsSmoothlyToNextTarget_WhenFixedGazeIsCleared(string next, int duration)
+        {
+            var settledGaze = RunGazeTransition(next, Frames, false).Gazing.Last();
+            var transition = RunGazeTransition(next, duration, false);
+            var range = Differences(transition.Follow, settledGaze, false);
+            AssertRangeVisible(range, "追う先を追う様子と FixedGaze へ寄りきった様子の間");
+
+            AssertNoJump(transition.Gazing.Last(), transition.Cleared, range, false, "FixedGaze を " + duration + " フレームで外したあと");
+
+            var final = Differences(transition.Cleared.Last(), transition.Follow, false);
+            Assert.That(final.Max(a => a.angle), Is.LessThanOrEqualTo(ToleranceDegrees),
+                "外して " + Frames + " フレーム後の、追う先を追い続けた様子とのずれ: " + Describe(final));
+        }
+
+        [TestCase("cursorOn", 1)]
+        [TestCase("cursorOn", Frames)]
+        [TestCase("farLeftOn", 3)]
+        [TestCase("farRightOff", Frames)]
+        [TestCase("stopOff", 1)]
+        [TestCase("stopOff", Frames)]
+        [Description("FixedGaze が外れると、VRM 1.0 の目は、外れたあとの追う先（追う先が無ければ正面）へなめらかに戻り、1 フレームで跳ねない")]
+        public void LateUpdate_ReturnsVrm10EyesSmoothlyToNextTarget_WhenFixedGazeIsCleared(string next, int duration)
+        {
+            AssertVrm10EyesFollow(StartGazeRig(Quaternion.identity, true, null));
+
+            var settledGaze = RunGazeTransition(next, Frames, true).Gazing.Last().Vrm;
+            var transition = RunGazeTransition(next, duration, true);
+            var range = Distance(transition.Follow.Vrm, settledGaze);
+            Assert.That(range, Is.GreaterThan(1.0), "ハーネス: 追う先を追う目と FixedGaze へ寄りきった目の角度の差が小さく、跳ねたかを見分けられない: " + range.ToString("F4") + "°");
+
+            var previous = transition.Gazing.Last().Vrm;
+            for (var i = 0; i < transition.Cleared.Count; i++)
+            {
+                var current = transition.Cleared[i].Vrm;
+                var change = Distance(previous, current);
+                Assert.That(change, Is.LessThanOrEqualTo(JumpFraction * range + ToleranceDegrees),
+                    "FixedGaze を " + duration + " フレームで外したあとの frame " + i + " で、VRM 1.0 の目の角度が " + change.ToString("F4")
+                    + "° 変わった（寄る前と寄りきった後の差 " + range.ToString("F4") + "°）");
+                previous = current;
+            }
+
+            var final = Distance(transition.Cleared.Last().Vrm, transition.Follow.Vrm);
+            Assert.That(final, Is.LessThanOrEqualTo(ToleranceDegrees),
+                "外して " + Frames + " フレーム後の、VRM 1.0 の目の、追う先を追い続けた角度とのずれ " + final.ToString("F4") + "°");
+        }
+
+        [TestCase(false, 1)]
+        [TestCase(false, Frames)]
+        [TestCase(true, 1)]
+        [TestCase(true, Frames)]
+        [Description("マウス追従がオフで追う点も無いとき、FixedGaze を設定して外す間、頭と背骨は止める前の追従の向きを持ち込まず、Animator の姿勢のまま跳ねない")]
+        public void LateUpdate_KeepsHeadAndSpineAnimatedWithoutJump_WhileFixedGazeIsSetAndClearedWithNothingToFollow(bool vrm10, int duration)
+        {
+            if (vrm10)
+            {
+                AssertVrm10EyesFollow(StartGazeRig(Quaternion.identity, true, null));
+            }
+
+            var rig = StartGazeRig(Quaternion.identity, vrm10, tracking =>
+            {
+                TurnEverything(tracking);
+                Set(tracking, "headSmoothness", HalfPerFrame);
+                Set(tracking, "spineSmoothness", HalfPerFrame);
+                Set(tracking, "spineFadeSpeed", QuarterPerFrame);
+                Set(tracking, "eyeSmoothness", HalfPerFrame);
+            });
+            var animated = PoseNamed("measured", 0);
+
+            // マウス追従がオンの間に左の遠い点を追わせてから、オフにして止める。止めている間も、追従の向き（driver）は残る
+            for (var frame = 0; frame < Frames; frame++)
+            {
+                FrameWithoutGaze(rig, animated, FarLeft);
+            }
+
+            var followed = Read(rig);
+            var headTurned = AngleDegrees(followed.Head, animated.Head);
+            var spineTurned = AngleDegrees(followed.Spine, animated.Spine);
+            Assert.That(headTurned, Is.GreaterThan(10.0), "ハーネス: 止める前に頭が追従で回っておらず、追従の向きの持ち込みを見分けられない: " + headTurned.ToString("F4") + "°");
+            Assert.That(spineTurned, Is.GreaterThan(1.0), "ハーネス: 止める前に背骨が追従で回っておらず、追従の向きの持ち込みを見分けられない: " + spineTurned.ToString("F4") + "°");
+
+            Set(rig.Tracking, "enableMouseTracking", false);
+            for (var frame = 0; frame < SettleFrames; frame++)
+            {
+                FrameWithoutGaze(rig, animated, null);
+            }
+
+            AssertSame(Read(rig), animated, "ハーネス: マウス追従をオフにして止めたあとの、頭と背骨の Animator の姿勢からのずれ");
+
+            var frames = new List<(string phase, Look look)>();
+            for (var frame = 0; frame < duration; frame++)
+            {
+                Frame(rig, animated, null, ThinkingGaze);
+                frames.Add(("FixedGaze を設定した frame " + frame, Observe(rig)));
+            }
+
+            var eyesTurned = vrm10 ? Distance(VrmEye(rig), Vector2.zero) : AngleDegrees(Quaternion.identity, rig.LeftEye.localRotation);
+            Assert.That(eyesTurned, Is.GreaterThan(1.0), "ハーネス: FixedGaze の間に目が動いておらず、FixedGaze が効いたことを見分けられない: " + eyesTurned.ToString("F4") + "°");
+
+            for (var frame = 0; frame < Frames; frame++)
+            {
+                Frame(rig, animated, null, null);
+                frames.Add(("FixedGaze を " + duration + " フレームで外したあとの frame " + frame, Observe(rig)));
+            }
+
+            foreach (var (phase, look) in frames)
+            {
+                var (worst, report) = Apart(look.Body, animated);
+                Assert.That(worst, Is.LessThanOrEqualTo(ToleranceDegrees),
+                    phase + " の、頭と背骨の Animator の姿勢からのずれ（止める前に追従で回っていた角度: 頭 " + headTurned.ToString("F4") + "°、背骨 " + spineTurned.ToString("F4") + "°）: " + report);
+            }
+        }
+
+        [TestCase(float.NaN, 0f, "front", false)]
+        [TestCase(0f, float.PositiveInfinity, "front", false)]
+        [TestCase(float.NegativeInfinity, float.NaN, "front", false)]
+        [TestCase(180f, -180f, "front", false)]
+        [TestCase(0f, 90f, "tilted", false)]
+        [TestCase(45f, -90f, "tilted", false)]
+        [TestCase(float.NaN, 0f, "front", true)]
+        [TestCase(0f, float.PositiveInfinity, "front", true)]
+        [TestCase(float.NegativeInfinity, float.NaN, "front", true)]
+        [TestCase(180f, -180f, "front", true)]
+        [TestCase(0f, 90f, "tilted", true)]
+        [TestCase(45f, -90f, "tilted", true)]
+        [Description("FixedGaze に NaN・無限大・±180°・真上と真下（上下 ±90°）が入っても、骨と目に NaN を渡さず、頭と背骨は追従を足さない姿勢へ寄り、外したあとはこれまでどおり追う")]
+        public void LateUpdate_HandsNoNaNToBonesOrEyes_WhenFixedGazeIsNotFiniteOrAtItsEnds(float x, float y, string avatarName, bool vrm10)
+        {
+            var avatar = AvatarRotationNamed(avatarName);
+            if (vrm10)
+            {
+                AssertVrm10EyesFollow(StartGazeRig(avatar, true, null));
+            }
+
+            var written = PoseNamed("identity", 0);
+            var reference = StartGazeRig(avatar, vrm10, TurnEverything);
+            for (var frame = 0; frame < SettleFrames; frame++)
+            {
+                FrameWithoutGaze(reference, written, FarLeft);
+            }
+
+            var rig = StartGazeRig(avatar, vrm10, TurnEverything);
+            var gaze = new Vector2(x, y);
+            for (var frame = 0; frame < SettleFrames; frame++)
+            {
+                Frame(rig, written, FarLeft, gaze);
+                AssertFinite(rig, "FixedGaze (" + x + ", " + y + ")、アバター " + avatarName + " の frame " + frame);
+            }
+
+            AssertSame(Read(rig), written, "FixedGaze (" + x + ", " + y + ") の間の、頭と背骨の Animator の姿勢からのずれ");
+
+            for (var frame = 0; frame < SettleFrames; frame++)
+            {
+                Frame(rig, written, FarLeft, null);
+                AssertFinite(rig, "FixedGaze (" + x + ", " + y + ") を外したあとの frame " + frame);
+            }
+
+            var final = Differences(Observe(rig), Observe(reference), vrm10);
+            Assert.That(final.Max(a => a.angle), Is.LessThanOrEqualTo(ToleranceDegrees),
+                "FixedGaze (" + x + ", " + y + ") を外したあとの、左の遠い点を追い続けた様子とのずれ: " + Describe(final));
+        }
+
+        // ---- FixedGaze のハーネス ----
+
+        private static PropertyInfo GazeProperty
+        {
+            get { return TrackingType == null ? null : TrackingType.GetProperty("FixedGaze", StaticMembers); }
+        }
+
+        private static FieldInfo GazeField
+        {
+            get { return TrackingType == null ? null : TrackingType.GetField("FixedGaze", StaticMembers); }
+        }
+
+        /// <summary>FixedGaze はプロパティでもフィールドでもよい。型は Vector2?（null なら固定しない）。</summary>
+        private static void SetGaze(Vector2? gaze)
+        {
+            Assert.That(TrackingType, Is.Not.Null, "Assembly-CSharp に AvatarMouseTracking が無い");
+            var property = GazeProperty;
+            var field = GazeField;
+            Assert.That(property != null || field != null, Is.True, "AvatarMouseTracking に public static な FixedGaze が無い");
+            var type = property != null ? property.PropertyType : field.FieldType;
+            Assert.That(type, Is.EqualTo(typeof(Vector2?)), "FixedGaze の型が Vector2? でない");
+            if (property != null)
+            {
+                Assert.That(property.GetSetMethod(), Is.Not.Null, "FixedGaze を外から書けない");
+                property.SetValue(null, gaze);
+            }
+            else
+            {
+                Assert.That(field.IsInitOnly, Is.False, "FixedGaze が readonly");
+                field.SetValue(null, gaze);
+            }
+        }
+
+        private static Vector2? GetGaze()
+        {
+            var property = GazeProperty;
+            var field = GazeField;
+            Assert.That(property != null || field != null, Is.True, "AvatarMouseTracking に public static な FixedGaze が無い");
+            if (property != null)
+            {
+                Assert.That(property.GetGetMethod(), Is.Not.Null, "FixedGaze を外から読めない");
+                return (Vector2?)property.GetValue(null);
+            }
+
+            return (Vector2?)field.GetValue(null);
+        }
+
+        private static void ClearGazeIfPresent()
+        {
+            var property = GazeProperty;
+            if (property != null && property.CanWrite && property.PropertyType == typeof(Vector2?))
+            {
+                property.SetValue(null, null);
+            }
+
+            var field = GazeField;
+            if (field != null && !field.IsInitOnly && field.FieldType == typeof(Vector2?))
+            {
+                field.SetValue(null, null);
+            }
+        }
+
+        private static object Get(Component c, string field)
+        {
+            var f = c.GetType().GetField(field, Members);
+            Assert.That(f, Is.Not.Null, "AvatarMouseTracking に " + field + " が無い");
+            return f.GetValue(c);
+        }
+
+        private static void SetAllowed(Rig rig, string field, bool value)
+        {
+            var permissions = (IList)TrackingType.GetField("trackingPermissions", Members).GetValue(rig.Tracking);
+            Assert.That(permissions.Count, Is.EqualTo(1), "ハーネス: 許可の一覧が BuildRig の作った 1 つでない");
+            SetPermission(permissions[0], field, value);
+        }
+
+        private static Vector3? TargetNamed(string name)
+        {
+            switch (name)
+            {
+                case "cursor":
+                    return null;
+                case "farLeft":
+                    return FarLeft;
+                case "farRight":
+                    return FarRight;
+                default:
+                    throw new ArgumentException("知らない追う先: " + name);
+            }
+        }
+
+        /// <summary>アバター（AvatarMouseTracking の GameObject）のワールドの向き。</summary>
+        private static Quaternion AvatarRotationNamed(string name)
+        {
+            switch (name)
+            {
+                case "front":
+                    return Quaternion.identity;
+                case "turned":
+                    return Quaternion.Euler(0f, 35f, 0f);
+                case "tilted":
+                    return Quaternion.Euler(12f, -40f, 6f);
+                default:
+                    throw new ArgumentException("知らないアバターの向き: " + name);
+            }
+        }
+
+        /// <summary>
+        /// FixedGaze の後に外したときの追う先とマウス追従の設定。cursor はカーソル、stop は追う点も無くマウス追従もオフ（止まる）。
+        /// </summary>
+        private static (Vector3? target, bool mouseTracking) NextNamed(string name)
+        {
+            switch (name)
+            {
+                case "cursorOn":
+                    return (null, true);
+                case "farLeftOn":
+                    return (FarLeft, true);
+                case "farRightOff":
+                    return (FarRight, false);
+                case "stopOff":
+                    return (null, false);
+                default:
+                    throw new ArgumentException("知らない追う先: " + name);
+            }
+        }
+
+        /// <summary>FixedGaze の目の向きを、目の骨の親（頭）から見た向き: Euler(-y, x, 0) を掛けた前。</summary>
+        private static Vector3 GazeInHead(Vector2 gaze)
+        {
+            return Quaternion.Euler(-gaze.y, gaze.x, 0f) * Vector3.forward;
+        }
+
+        /// <summary>目の骨の向き（骨の初期の回転は単位回転なので、骨の前が目の向き）。</summary>
+        private static Vector3 Forward(Transform eye)
+        {
+            return eye.rotation * Vector3.forward;
+        }
+
+        /// <summary>目の骨の向きを、目の骨の親（頭）から見た向き。</summary>
+        private static Vector3 EyeSeenFromHead(Rig rig, Transform eye)
+        {
+            Assert.That(eye.parent, Is.SameAs(rig.Head), "ハーネス: 目の骨の親が頭でない");
+            return rig.Head.InverseTransformDirection(Forward(eye));
+        }
+
+        /// <summary>2 つの向きの間の角度（度）。小さな角度も丸めないよう double で計算する。</summary>
+        private static double DirectionDegrees(Vector3 a, Vector3 b)
+        {
+            double ax = a.x, ay = a.y, az = a.z, bx = b.x, by = b.y, bz = b.z;
+            var cx = ay * bz - az * by;
+            var cy = az * bx - ax * bz;
+            var cz = ax * by - ay * bx;
+            var cross = Math.Sqrt(cx * cx + cy * cy + cz * cz);
+            var dot = ax * bx + ay * by + az * bz;
+            return Math.Atan2(cross, dot) * 180.0 / Math.PI;
+        }
+
+        private static double Distance(Vector2 a, Vector2 b)
+        {
+            double dx = (double)a.x - b.x, dy = (double)a.y - b.y;
+            return Math.Sqrt(dx * dx + dy * dy);
+        }
+
+        private static bool IsFinite(float v)
+        {
+            return !float.IsNaN(v) && !float.IsInfinity(v);
+        }
+
+        private static bool IsFinite(Quaternion q)
+        {
+            return IsFinite(q.x) && IsFinite(q.y) && IsFinite(q.z) && IsFinite(q.w);
+        }
+
+        private static FieldInfo BackingField(Type type, string property, Type fieldType)
+        {
+            var f = type.GetField("<" + property + ">k__BackingField", Members);
+            Assert.That(f, Is.Not.Null, "ハーネス: " + type.Name + " に " + property + " の backing field が無い（UniVRM の保持場所が変わった）");
+            Assert.That(f.FieldType, Is.EqualTo(fieldType), "ハーネス: " + type.Name + "." + property + " の backing field の型");
+            return f;
+        }
+
+        /// <summary>
+        /// rig の Animator の GameObject に Vrm10Instance を付け、目の原点 origin だけを持つ Vrm10RuntimeLookAt を UniVRM の保持場所に入れる。
+        /// EditMode で Vrm10Instance が有効と見なされない環境では VRM 1.0 の経路が動かないので、SKIP にする。
+        /// </summary>
+        private UniVRM10.Vrm10RuntimeLookAt InstallVrm10(Rig rig, Transform origin)
+        {
+            var instance = rig.Tracking.gameObject.AddComponent<UniVRM10.Vrm10Instance>();
+            Assert.That(instance, Is.Not.Null, "ハーネス: Vrm10Instance を付けられない");
+            vrm10Instances.Add(instance);
+
+            var runtimeField = typeof(UniVRM10.Vrm10Instance).GetField("m_runtime", Members);
+            Assert.That(runtimeField, Is.Not.Null, "ハーネス: Vrm10Instance に m_runtime が無い（UniVRM の保持場所が変わった）");
+            Assert.That(runtimeField.FieldType, Is.EqualTo(typeof(UniVRM10.Vrm10Runtime)), "ハーネス: Vrm10Instance.m_runtime の型");
+
+            var lookAt = (UniVRM10.Vrm10RuntimeLookAt)FormatterServices.GetUninitializedObject(typeof(UniVRM10.Vrm10RuntimeLookAt));
+            BackingField(typeof(UniVRM10.Vrm10RuntimeLookAt), "LookAtOriginTransform", typeof(Transform)).SetValue(lookAt, origin);
+            var runtime = (UniVRM10.Vrm10Runtime)FormatterServices.GetUninitializedObject(typeof(UniVRM10.Vrm10Runtime));
+            BackingField(typeof(UniVRM10.Vrm10Runtime), "LookAt", typeof(UniVRM10.Vrm10RuntimeLookAt)).SetValue(runtime, lookAt);
+            runtimeField.SetValue(instance, runtime);
+
+            Assert.That(instance.Runtime, Is.SameAs(runtime), "ハーネス: Vrm10Instance.Runtime が m_runtime に入れた Vrm10Runtime を返さない");
+            Assert.That(instance.Runtime.LookAt, Is.SameAs(lookAt), "ハーネス: Vrm10Runtime.LookAt が入れた Vrm10RuntimeLookAt を返さない");
+            Assert.That(lookAt.LookAtOriginTransform, Is.SameAs(origin), "ハーネス: LookAtOriginTransform が入れた原点を返さない");
+            Assert.That(lookAt.LookAtInput.YawPitch.HasValue, Is.False, "ハーネス: 始めから目に角度が入っている");
+            if (!instance.isActiveAndEnabled)
+            {
+                Assert.Ignore("EditMode で Vrm10Instance.isActiveAndEnabled が false になり、VRM 1.0 の目の経路が動かない（前提を満たせない）");
+            }
+
+            return lookAt;
+        }
+
+        /// <summary>
+        /// 頭・背骨・目がすぐ（1 フレームで）寄る設定で、目の骨のある骨格を作り、アバターの向きを avatar にして Start まで呼ぶ。
+        /// 目の左右・上下の上限は 90°（FixedGaze の向きが上限で切られないようにする）。configure は Start の前に設定を上書きする。
+        /// vrm10 なら、頭の子の目の中心に、頭と同じ向きの目の原点（頭が体と同じ向きのとき、アバターと同じ向き）を置き、VRM 1.0 の目の経路で組む。
+        /// </summary>
+        private Rig StartGazeRig(Quaternion avatar, bool vrm10, Action<Component> configure)
+        {
+            Assert.That(Time.deltaTime, Is.GreaterThan(0f), "Time.deltaTime が 0 では driver が初期値から動かず、追従の結果を確かめられない");
+
+            var rig = BuildRig(withEyes: true);
+            rig.Tracking.transform.rotation = avatar;
+            Set(rig.Tracking, "enableMouseTracking", true);
+            Set(rig.Tracking, "spineMinRotation", 0f);
+            Set(rig.Tracking, "spineMaxRotation", 0f);
+            Set(rig.Tracking, "headYawLimit", HeadTurnLimitDegrees);
+            Set(rig.Tracking, "headPitchLimit", HeadTurnLimitDegrees);
+            Set(rig.Tracking, "headSmoothness", Immediate);
+            Set(rig.Tracking, "spineSmoothness", Immediate);
+            Set(rig.Tracking, "spineFadeSpeed", Immediate);
+            Set(rig.Tracking, "eyeSmoothness", Immediate);
+            Set(rig.Tracking, "eyeYawLimit", 90f);
+            Set(rig.Tracking, "eyePitchLimit", 90f);
+            Set(rig.Tracking, "headBlend", HeadBlend);
+            Set(rig.Tracking, "spineBlend", SpineBlend);
+            Set(rig.Tracking, "eyeBlend", 1f);
+            configure?.Invoke(rig.Tracking);
+
+            if (vrm10)
+            {
+                var origin = new GameObject("VrmLookAtOrigin").transform;
+                origin.SetParent(rig.Head, false);
+                origin.localPosition = EyeCenterInHead;
+                origin.localRotation = Quaternion.identity;
+                Assert.That(AngleDegrees(origin.rotation, avatar), Is.LessThanOrEqualTo(ToleranceDegrees), "ハーネス: 目の原点がアバターと同じ向きでない");
+                rig.EyeOrigin = origin;
+                rig.LookAt = InstallVrm10(rig, origin);
+            }
+
+            WriteAnimated(rig, PoseNamed("identity", 0));
+            Call(rig.Tracking, "Start");
+            return rig;
+        }
+
+        /// <summary>Animator 役として姿勢を書き、目の骨を単位回転（正面）に書き戻す。</summary>
+        private static void WriteAnimated(Rig rig, Pose pose)
+        {
+            Write(rig, pose);
+            rig.LeftEye.localRotation = Quaternion.identity;
+            rig.RightEye.localRotation = Quaternion.identity;
+        }
+
+        /// <summary>Animator 役の姿勢を書き、追う先 target と FixedGaze の gaze を設定して LateUpdate を 1 回呼ぶ。</summary>
+        private static void Frame(Rig rig, Pose pose, Vector3? target, Vector2? gaze)
+        {
+            WriteAnimated(rig, pose);
+            SetTarget(target);
+            SetGaze(gaze);
+            Call(rig.Tracking, "LateUpdate");
+        }
+
+        /// <summary>FixedGaze に触れずに 1 フレーム回す（SetUp で外してある）。ハーネスの前提は FixedGaze が無くても確かめられるようにする。</summary>
+        private static void FrameWithoutGaze(Rig rig, Pose pose, Vector3? target)
+        {
+            WriteAnimated(rig, pose);
+            SetTarget(target);
+            Call(rig.Tracking, "LateUpdate");
+        }
+
+        /// <summary>VRM 1.0 の目に最後に渡された角度（x が yaw、y が pitch）。一度も渡されていなければ正面（0, 0）。</summary>
+        private static Vector2 VrmEye(Rig rig)
+        {
+            var input = rig.LookAt.LookAtInput.YawPitch;
+            return input.HasValue ? new Vector2(input.Value.Yaw, input.Value.Pitch) : Vector2.zero;
+        }
+
+        /// <summary>ハーネス: FixedGaze に触れずに右の遠い点を追わせ、VRM 1.0 の目に角度が渡ること（偽の経路が今の追従で動くこと）を確かめる。</summary>
+        private static void AssertVrm10EyesFollow(Rig rig)
+        {
+            for (var frame = 0; frame < 2; frame++)
+            {
+                FrameWithoutGaze(rig, PoseNamed("identity", 0), FarRight);
+            }
+
+            var input = rig.LookAt.LookAtInput.YawPitch;
+            Assert.That(input.HasValue, Is.True, "ハーネス: 右の遠い点を追わせても、VRM 1.0 の目に角度が渡らない");
+            Assert.That(Math.Abs(input.Value.Yaw), Is.GreaterThan(1f), "ハーネス: 右の遠い点を追わせても、VRM 1.0 の目が左右に動かない: yaw " + input.Value.Yaw.ToString("F4"));
+        }
+
+        /// <summary>
+        /// 目が、頭から見て gaze の向きを向いていること。VRM 1.0 の経路は、目に渡された角度（look-at の原点、つまり頭から見た角度）が
+        /// gaze の左右・上下の角度と等しいことを、目の骨の経路は、目の骨の親（頭）から見た骨の向きが Euler(-y, x, 0) の前と等しいことを比べる。
+        /// </summary>
+        private static void AssertLooksAtGaze(Rig rig, Vector2 gaze, string because)
+        {
+            if (rig.LookAt != null)
+            {
+                var input = rig.LookAt.LookAtInput.YawPitch;
+                Assert.That(input.HasValue, Is.True, because + ": VRM 1.0 の目に角度が渡されていない");
+                var yaw = Math.Abs((double)input.Value.Yaw - gaze.x);
+                var pitch = Math.Abs((double)input.Value.Pitch - gaze.y);
+                Assert.That(Math.Max(yaw, pitch), Is.LessThanOrEqualTo(DirectionToleranceDegrees),
+                    because + ": VRM 1.0 の目に渡された角度 (" + input.Value.Yaw.ToString("F4") + ", " + input.Value.Pitch.ToString("F4")
+                    + ")、期待 (" + gaze.x.ToString("F4") + ", " + gaze.y.ToString("F4") + ")");
+                return;
+            }
+
+            var direction = GazeInHead(gaze);
+            var left = DirectionDegrees(EyeSeenFromHead(rig, rig.LeftEye), direction);
+            var right = DirectionDegrees(EyeSeenFromHead(rig, rig.RightEye), direction);
+            Assert.That(Math.Max(left, right), Is.LessThanOrEqualTo(DirectionToleranceDegrees),
+                because + ": 頭から見た目の向きの、FixedGaze の向きとの差: 左目 " + left.ToString("F4") + "°, 右目 " + right.ToString("F4") + "°");
+        }
+
+        private static void AssertFinite(Rig rig, string because)
+        {
+            var bones = new[]
+            {
+                ("Spine", rig.Spine), ("Chest", rig.Chest), ("UpperChest", rig.UpperChest), ("Head", rig.Head), ("LeftEye", rig.LeftEye), ("RightEye", rig.RightEye),
+            };
+            foreach (var (name, bone) in bones)
+            {
+                Assert.That(IsFinite(bone.localRotation), Is.True, because + ": " + name + " の回転が有限でない " + bone.localRotation.ToString("R"));
+            }
+
+            if (rig.LookAt != null)
+            {
+                var input = rig.LookAt.LookAtInput.YawPitch;
+                if (input.HasValue)
+                {
+                    Assert.That(IsFinite(input.Value.Yaw) && IsFinite(input.Value.Pitch), Is.True,
+                        because + ": VRM 1.0 の目に渡された角度が有限でない (" + input.Value.Yaw.ToString("R") + ", " + input.Value.Pitch.ToString("R") + ")");
+                }
+            }
+        }
+
+        /// <summary>1 フレームの様子。目の骨はローカルの回転、VRM 1.0 の目は渡された角度（一度も渡されていなければ正面）。</summary>
+        private struct Look
+        {
+            public Pose Body;
+            public Quaternion LeftEye;
+            public Quaternion RightEye;
+            public Vector2 Vrm;
+        }
+
+        private static Look Observe(Rig rig)
+        {
+            return new Look
+            {
+                Body = Read(rig),
+                LeftEye = rig.LeftEye.localRotation,
+                RightEye = rig.RightEye.localRotation,
+                Vrm = rig.LookAt != null ? VrmEye(rig) : Vector2.zero,
+            };
+        }
+
+        /// <summary>部位ごとの 2 つの様子の差（度）。目は、vrm10 なら VRM 1.0 の目の角度の差、そうでなければ目の骨の回転の差。</summary>
+        private static (string name, double angle)[] Differences(Look a, Look b, bool vrm10)
+        {
+            var parts = new List<(string name, double angle)>
+            {
+                ("Spine", AngleDegrees(a.Body.Spine, b.Body.Spine)),
+                ("Chest", AngleDegrees(a.Body.Chest, b.Body.Chest)),
+                ("UpperChest", AngleDegrees(a.Body.UpperChest, b.Body.UpperChest)),
+                ("Head", AngleDegrees(a.Body.Head, b.Body.Head)),
+            };
+            if (vrm10)
+            {
+                parts.Add(("VrmEye", Distance(a.Vrm, b.Vrm)));
+            }
+            else
+            {
+                parts.Add(("LeftEye", AngleDegrees(a.LeftEye, b.LeftEye)));
+                parts.Add(("RightEye", AngleDegrees(a.RightEye, b.RightEye)));
+            }
+
+            return parts.ToArray();
+        }
+
+        /// <summary>寄る前と寄りきった後の差が、部位ごとに、跳ねたかを見分けられるだけあること（頭は 10° 超、ほかは 1° 超）。</summary>
+        private static void AssertRangeVisible((string name, double angle)[] range, string because)
+        {
+            foreach (var (name, angle) in range)
+            {
+                var least = name == "Head" ? 10.0 : 1.0;
+                Assert.That(angle, Is.GreaterThan(least), "ハーネス: " + because + "の " + name + " の差が小さく、跳ねたかを見分けられない: " + Describe(range));
+            }
+        }
+
+        /// <summary>from から frames を順にたどり、どのフレームでも、部位ごとの変化が range（寄る前と寄りきった後の差）の JumpFraction 倍以下であること。</summary>
+        private static void AssertNoJump(Look from, List<Look> frames, (string name, double angle)[] range, bool vrm10, string because)
+        {
+            Assert.That(frames, Is.Not.Empty, "ハーネス: " + because + "のフレームが 1 つも無い");
+            var previous = from;
+            for (var i = 0; i < frames.Count; i++)
+            {
+                var change = Differences(previous, frames[i], vrm10);
+                for (var p = 0; p < change.Length; p++)
+                {
+                    Assert.That(change[p].angle, Is.LessThanOrEqualTo(JumpFraction * range[p].angle + ToleranceDegrees),
+                        because + "の frame " + i + " で " + change[p].name + " が " + change[p].angle.ToString("F4") + "° 変わった（寄る前と寄りきった後の差 "
+                        + range[p].angle.ToString("F4") + "°）。このフレームの変化: " + Describe(change));
+                }
+
+                previous = frames[i];
+            }
+        }
+
+        private sealed class Transition
+        {
+            public Look Follow;
+            public readonly List<Look> Gazing = new List<Look>();
+            public readonly List<Look> Cleared = new List<Look>();
+        }
+
+        /// <summary>
+        /// 頭と背骨と目が 1 フレームで残りの半分、背骨の重みが 0.25 ずつ寄る骨格で、next の追う先を Frames フレーム追わせ（Follow）、
+        /// 追う先はそのままに FixedGaze を duration フレーム設定し（Gazing）、外して Frames フレーム回す（Cleared）。
+        /// 骨は毎フレーム Animator 役として単位回転に書き戻す。背骨は画面の左端で -10°、右端で +10° を目標にする。
+        /// </summary>
+        private Transition RunGazeTransition(string next, int duration, bool vrm10)
+        {
+            var (target, mouseTracking) = NextNamed(next);
+            var rig = StartGazeRig(Quaternion.identity, vrm10, tracking =>
+            {
+                Set(tracking, "enableMouseTracking", mouseTracking);
+                Set(tracking, "spineMinRotation", -SpineTargetDegrees);
+                Set(tracking, "spineMaxRotation", SpineTargetDegrees);
+                Set(tracking, "headSmoothness", HalfPerFrame);
+                Set(tracking, "spineSmoothness", HalfPerFrame);
+                Set(tracking, "spineFadeSpeed", QuarterPerFrame);
+                Set(tracking, "eyeSmoothness", HalfPerFrame);
+            });
+
+            var identity = PoseNamed("identity", 0);
+            var transition = new Transition();
+            for (var frame = 0; frame < Frames; frame++)
+            {
+                FrameWithoutGaze(rig, identity, target);
+            }
+
+            transition.Follow = Observe(rig);
+            for (var frame = 0; frame < duration; frame++)
+            {
+                Frame(rig, identity, target, ThinkingGaze);
+                transition.Gazing.Add(Observe(rig));
+            }
+
+            for (var frame = 0; frame < Frames; frame++)
+            {
+                Frame(rig, identity, target, null);
+                transition.Cleared.Add(Observe(rig));
+            }
+
+            return transition;
         }
     }
 }
