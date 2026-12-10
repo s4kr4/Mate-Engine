@@ -53,6 +53,7 @@ public class SystemTray : MonoBehaviour
             if (app != null) app.ToggleAppMode();
         }
         ));
+        context.Add(((VRMate.BackdropShadow.Shown ? "✔ " : "✖ ") + "Avatar Shadow", VRMate.BackdropShadow.Toggle));
 
 #if !UNITY_EDITOR
         context.Add(("Restart MateEngine", () => VRMate.AppRestarter.Restart()));

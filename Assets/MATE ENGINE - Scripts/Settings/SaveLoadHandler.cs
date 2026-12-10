@@ -111,6 +111,7 @@ public class SaveLoadHandler : MonoBehaviour
         public bool hasWindowPosition = false;
         public float windowPositionX;
         public float windowPositionY;
+        public bool backdropShadow = true;
 
         public float soundThreshold = 0.2f;
         public float idleSwitchTime = 10f;
