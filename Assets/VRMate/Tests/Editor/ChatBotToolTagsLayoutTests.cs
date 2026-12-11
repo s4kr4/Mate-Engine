@@ -56,6 +56,12 @@ namespace VRMate.Tests
         // 角の半径は、タグの高さのこの割合以下なら角丸の四角に見える
         private const float MaxCornerRatio = 1f / 3f;
 
+        // タグの背景の角の半径の、タグの高さに対する割合
+        private const float TagCornerRatio = 0.25f;
+
+        // ChatBot の bubbleCornerRadius の既定
+        private const float DefaultBubbleCornerRadius = 16f;
+
         private const float Tolerance = 1e-2f;
 
         private const long Connection = 1;
@@ -139,11 +145,44 @@ namespace VRMate.Tests
         }
 
         /// <summary>
-        /// 吹き出し自身の背景の角は、ChatBot のスプライトの枠の幅を、そのまま Canvas の単位に直した半径（枠 ×referencePixelsPerUnit ÷ スプライトの pixelsPerUnit）で描かれる。
+        /// ツールタグの背景の角の半径は、ChatBot の bubbleCornerRadius に関わらず（既定の 16・3・0）、どの角でも縦横ともタグの高さの 4 分の 1 である。
+        /// </summary>
+        [TestCase(null)]
+        [TestCase(3f)]
+        [TestCase(0f)]
+        public void TagBackground_CornerRadius_IsQuarterOfTagHeight_RegardlessOfBubbleCornerRadius(float? bubbleCornerRadius)
+        {
+            var scene = Arrange();
+            if (bubbleCornerRadius.HasValue)
+            {
+                SetBubbleCornerRadius(scene, bubbleCornerRadius.Value);
+            }
+
+            Initialize(scene);
+            SendText(scene, 1, "調べました。");
+            SendTools(scene, 1, Calls);
+            Frame(scene);
+
+            var tags = FindTagBackgrounds(LastBubble(scene));
+            foreach (var tag in tags)
+            {
+                var height = tag.rectTransform.rect.height;
+                Assert.That(height, Is.GreaterThan(0f), "タグの高さが 0");
+                var expected = height * TagCornerRatio;
+                var corners = DrawnCornerRadii(tag);
+                var name = "bubbleCornerRadius " + (bubbleCornerRadius.HasValue ? bubbleCornerRadius.Value.ToString() : "既定") + " で、タグ（高さ " + height + "）の背景の角の半径 "
+                    + DescribeCorners(corners) + "・期待 " + expected + "・" + DescribeImage(tag);
+                Assert.That(corners.Min(), Is.EqualTo(expected).Within(Tolerance), name);
+                Assert.That(corners.Max(), Is.EqualTo(expected).Within(Tolerance), name);
+            }
+        }
+
+        /// <summary>
+        /// 吹き出し自身の背景の角は、ChatBot の bubbleCornerRadius（既定の 16）の半径で描かれる。
         /// タグの無い吹き出しも、タグ付きの吹き出し（本文あり・本文が空）も同じ。
         /// </summary>
         [Test]
-        public void BubbleBackground_CornerRadius_IsSpriteBorderAtCanvasScale()
+        public void BubbleBackground_CornerRadius_IsBubbleCornerRadius_WithOrWithoutTags()
         {
             var scene = Arrange();
             Initialize(scene);
@@ -163,8 +202,9 @@ namespace VRMate.Tests
                 Assert.That(background, Is.Not.Null, "ハーネス: 吹き出しの背景に Image が無い");
                 var name = "「" + GetText(bubble) + "」の背景";
                 Assert.That(background.overrideSprite, Is.SameAs(sprite), name + " のスプライトが ChatBot のスプライトではない");
-                Assert.That(background.canvas, Is.Not.Null, "ハーネス: " + name + " の Canvas が無い");
-                var expected = SpriteBorder * background.canvas.referencePixelsPerUnit / SpritePixelsPerUnit;
+                var expected = DefaultBubbleCornerRadius;
+                var size = background.rectTransform.rect.size;
+                Assert.That(Mathf.Min(size.x, size.y), Is.GreaterThanOrEqualTo(2 * expected), "ハーネス: " + name + " の大きさ " + size + " が角の半径 " + expected + " の 2 倍より小さく、Unity が角を縮める");
                 var corners = DrawnCornerRadii(background);
                 Assert.That(corners.Min(), Is.EqualTo(expected).Within(Tolerance), name + " の角の半径 " + DescribeCorners(corners) + "・" + DescribeImage(background));
                 Assert.That(corners.Max(), Is.EqualTo(expected).Within(Tolerance), name + " の角の半径 " + DescribeCorners(corners) + "・" + DescribeImage(background));
@@ -768,6 +808,16 @@ namespace VRMate.Tests
             var field = target.GetType().GetField(name, InstanceMembers);
             Assert.That(field, Is.Not.Null, "ハーネス: " + target.GetType().Name + " に " + name + " が無い");
             return field.GetValue(target);
+        }
+
+        /// <summary>ChatBot の公開フィールド bubbleCornerRadius（float）を設定する。無い・公開でない・型が違うときは、その旨で失敗する。</summary>
+        private static void SetBubbleCornerRadius(Scene scene, float radius)
+        {
+            var field = scene.ChatBot.GetType().GetField("bubbleCornerRadius", InstanceMembers);
+            Assert.That(field, Is.Not.Null, "ChatBot に bubbleCornerRadius が無い");
+            Assert.That(field.IsPublic, Is.True, "ChatBot の bubbleCornerRadius が公開フィールドではない");
+            Assert.That(field.FieldType, Is.EqualTo(typeof(float)), "ChatBot の bubbleCornerRadius の型");
+            field.SetValue(scene.ChatBot, radius);
         }
 
         private static void SetField(Component target, string name, object value)

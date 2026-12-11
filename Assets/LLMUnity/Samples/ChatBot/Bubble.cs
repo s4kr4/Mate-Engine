@@ -24,6 +24,9 @@ namespace LLMUnitySamples
         // BubbleUI (tooltips, random messages, timers), which leave it at the default, keep their bubbles as they were.
         public Color borderColor;
         public float borderWidth;
+        // VRMate: the background's corners are drawn with this radius, and the border's with it plus borderWidth so the two
+        // stay concentric, only when it is above zero; the other users of BubbleUI keep the sprite's own corners.
+        public float cornerRadius;
     }
 
     // VRMate: how the tool tags under a reply look. A material that has _MainColor takes the colour from there, as the
@@ -175,6 +178,7 @@ namespace LLMUnitySamples
             bubbleImage.type = Image.Type.Sliced;
             bubbleImage.sprite = bubbleUI.sprite;
             bubbleImage.color = bubbleUI.bubbleColor;
+            if (bubbleUI.cornerRadius > 0) SetCornerRadius(bubbleImage, bubbleUI.cornerRadius);
             return imageObject;
         }
 
@@ -195,6 +199,8 @@ namespace LLMUnitySamples
             borderImage.type = Image.Type.Sliced;
             borderImage.sprite = bubbleUI.sprite;
             borderImage.color = bubbleUI.borderColor;
+            // VRMate: the border reaches borderWidth past the background on every side, so this keeps the corners concentric.
+            if (bubbleUI.cornerRadius > 0) SetCornerRadius(borderImage, bubbleUI.cornerRadius + bubbleUI.borderWidth);
             // VRMate: the border reaches past the background, and those few pixels should not catch clicks meant for what is behind.
             borderImage.raycastTarget = false;
             return borderObject;

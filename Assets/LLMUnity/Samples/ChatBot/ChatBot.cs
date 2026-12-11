@@ -37,6 +37,11 @@ namespace LLMUnitySamples
         public Color borderColor = new Color32(201, 210, 230, 255);
         public float borderWidth = 2f;
 
+        // VRMate: the corner radius of the chat bubbles and the input field, smaller than the sprite's own 30 so they look
+        // closer to squares. Zero or below keeps the sprite's corners. Separate from cornerRadius, which only picks the sprite.
+        [Header("Bubble Corners")]
+        public float bubbleCornerRadius = 16f;
+
         // VRMate: the tags under a reply for the tools it called. Kept fixed rather than following the theme's hue.
         [Header("Tool Tags")]
         public Color toolTagColor = new Color32(58, 74, 104, 255);
@@ -140,7 +145,8 @@ namespace LLMUnitySamples
                 bubbleWidth = bubbleWidth,
                 bubbleHeight = -1,
                 borderColor = borderColor,
-                borderWidth = borderWidth
+                borderWidth = borderWidth,
+                cornerRadius = bubbleCornerRadius
             };
 
             aiUI = new BubbleUI
@@ -157,7 +163,8 @@ namespace LLMUnitySamples
                 bubbleWidth = bubbleWidth,
                 bubbleHeight = -1,
                 borderColor = borderColor,
-                borderWidth = borderWidth
+                borderWidth = borderWidth,
+                cornerRadius = bubbleCornerRadius
             };
 
             Transform inputParent = inputContainer != null ? inputContainer : chatContainer;
