@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using UniVRM10;
 using UnityEngine;
@@ -52,6 +53,12 @@ namespace VRMate
         /// Turns restart when the brain reconnects, so one reply is the pair of connection and turn.
         /// </summary>
         public event Action<long, long, string> TextAppended;
+
+        /// <summary>
+        /// Raised on the main thread at once when the brain reports the tools it called for a reply: connection, turn,
+        /// calls. It may come before the reply's says have started.
+        /// </summary>
+        public event Action<long, long, IReadOnlyList<ToolCall>> ToolsReported;
 
         /// <summary>True from the brain's thinking on until off, the start of a say (text-only too), cancel or disconnect.</summary>
         public bool IsThinking
@@ -108,6 +115,13 @@ namespace VRMate
         public void OnPoint(PointTargetKind target)
         {
             sequencer.OnPoint(target);
+            RunActions();
+        }
+
+        /// <summary>A tools message: reported at once. Thinking goes on, as the brain may still be replying.</summary>
+        public void OnTools(ToolsMessage tools)
+        {
+            sequencer.OnTools(tools);
             RunActions();
         }
 
@@ -249,6 +263,18 @@ namespace VRMate
                     // After the text, so the thinking bubble becomes this sentence instead of being removed before it
                     // arrives; and even when a subscriber throws, so thinking does not outlive the reply.
                     thinking.OnSayStarted();
+                }
+
+                return;
+            }
+
+            var marks = action as ShowToolMarks;
+            if (marks != null)
+            {
+                var handler = ToolsReported;
+                if (handler != null)
+                {
+                    handler(marks.Connection, marks.Turn, marks.Calls);
                 }
 
                 return;

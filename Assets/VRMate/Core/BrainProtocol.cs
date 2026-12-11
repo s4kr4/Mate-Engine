@@ -159,6 +159,8 @@ namespace VRMate
                     return InterpretHeard(obj);
                 case "thinking":
                     return InterpretThinking(obj);
+                case "tools":
+                    return InterpretTools(obj);
                 default:
                     return new IgnoredMessage("unknown type '" + Shorten(type) + "'");
             }
@@ -515,6 +517,61 @@ namespace VRMate
                 default:
                     return new IgnoredMessage("thinking: unknown state '" + Shorten(state) + "'");
             }
+        }
+
+        /// <summary>
+        /// The whole message is refused when any part is off: a turn that is not a 64-bit integer, calls that are not a
+        /// non-empty array, or a call that is not an object with a name (string or null) and an ok (boolean). Reasons
+        /// name only the position and the JSON type, never a name's text, so their length is bounded.
+        /// </summary>
+        private static BrainMessage InterpretTools(JObject obj)
+        {
+            long turn;
+            if (!TryGetLong(obj, "turn", out turn))
+            {
+                return new InvalidMessage(null, "tools: turn is missing or not a 64-bit integer");
+            }
+
+            JToken callsToken;
+            obj.TryGetValue("calls", out callsToken);
+            var array = callsToken as JArray;
+            if (array == null || array.Count == 0)
+            {
+                return new InvalidMessage(null, "tools: calls is missing, not an array or empty");
+            }
+
+            var calls = new List<ToolCall>(array.Count);
+            for (var i = 0; i < array.Count; i++)
+            {
+                var where = "tools: calls[" + i.ToString(CultureInfo.InvariantCulture) + "]";
+                var element = array[i] as JObject;
+                if (element == null)
+                {
+                    return new InvalidMessage(null, where + " is not an object (" + array[i].Type + ")");
+                }
+
+                JToken nameToken;
+                if (!element.TryGetValue("name", out nameToken))
+                {
+                    return new InvalidMessage(null, where + ".name is missing");
+                }
+
+                if (nameToken.Type != JTokenType.String && nameToken.Type != JTokenType.Null)
+                {
+                    return new InvalidMessage(null, where + ".name is not a string or null (" + nameToken.Type + ")");
+                }
+
+                JToken okToken;
+                if (!element.TryGetValue("ok", out okToken) || okToken.Type != JTokenType.Boolean)
+                {
+                    return new InvalidMessage(null, where + ".ok is missing or not a boolean");
+                }
+
+                var name = nameToken.Type == JTokenType.String ? (string)nameToken : null;
+                calls.Add(new ToolCall(name, (bool)okToken));
+            }
+
+            return new ToolsMessage(turn, calls);
         }
 
         private static BrainMessage InterpretHeard(JObject obj)

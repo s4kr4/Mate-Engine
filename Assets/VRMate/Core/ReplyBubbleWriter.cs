@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace VRMate
 {
@@ -18,6 +19,9 @@ namespace VRMate
 
         /// <summary>Takes away a shown bubble Add returned.</summary>
         void Remove(TBubble bubble);
+
+        /// <summary>Shows tags under the text of a bubble Add returned, in place of any tags it showed before.</summary>
+        void SetTags(TBubble bubble, IReadOnlyList<ToolTag> tags);
     }
 
     /// <summary>
@@ -26,6 +30,8 @@ namespace VRMate
     /// A new bubble is started for another reply or when the current bubble is no longer shown.
     /// While thinking, a bubble of one to three dots shows; the next reply text is written into it instead of a new
     /// bubble, and it is removed if thinking ends before any text came. A bubble trimmed away is never touched again.
+    /// A reply's tool tags are shown apart from its text: the bubble's text is only the reply's text, and the bubble
+    /// shows the last tags the reply was given, whichever of them came first.
     /// Not thread-safe; call from one thread.
     /// </summary>
     public sealed class ReplyBubbleWriter<TBubble> where TBubble : class
@@ -46,6 +52,10 @@ namespace VRMate
         private TBubble _thinkingBubble;
         private double _dotTime;
         private int _dots;
+
+        // The last tags given and the reply they belong to; null when none were given.
+        private IReadOnlyList<ToolTag> _tags;
+        private ReplyId _tagsReply;
 
         public ReplyBubbleWriter(IReplyBubbleView<TBubble> view)
         {
@@ -118,6 +128,38 @@ namespace VRMate
                 return;
             }
 
+            Write(new ReplyId(connection, turn), text);
+        }
+
+        /// <summary>
+        /// Shows tags on the bubble of the reply identified by connection and turn, replacing tags it was given before.
+        /// Without a shown bubble for that reply, the dots bubble (if shown) or a new bubble gets the tags and an empty
+        /// text, and the reply's text that comes later is written into it. Null or empty tags change nothing.
+        /// </summary>
+        public void SetTags(long connection, long turn, IReadOnlyList<ToolTag> tags)
+        {
+            if (tags == null || tags.Count == 0)
+            {
+                return;
+            }
+
+            var reply = new ReplyId(connection, turn);
+            // A copy, so the tags put again on a later bubble are the ones given here.
+            _tags = new List<ToolTag>(tags).AsReadOnly();
+            _tagsReply = reply;
+            if (!Write(reply, string.Empty) && _bubble != null)
+            {
+                _view.SetTags(_bubble, _tags);
+            }
+        }
+
+        /// <summary>
+        /// Appends text (possibly empty) to reply and shows the result: in the dots bubble if one is shown, else in the
+        /// reply's bubble, else in a new bubble. A new bubble gets the reply's tags too, so tags outlive a bubble trimmed
+        /// away. Returns true when it put the reply's tags on the bubble.
+        /// </summary>
+        private bool Write(ReplyId reply, string text)
+        {
             if (_thinkingBubble != null)
             {
                 var thinkingBubble = _thinkingBubble;
@@ -125,22 +167,34 @@ namespace VRMate
                 if (_view.IsShown(thinkingBubble))
                 {
                     // The dots bubble holds no reply yet: this text starts it, whichever reply it belongs to.
-                    _replyText.Append(new ReplyId(connection, turn), text, false);
+                    _replyText.Append(reply, text, false);
                     _bubble = thinkingBubble;
                     _view.Set(_bubble, _replyText.Text);
-                    return;
+                    return false;
                 }
             }
 
+            // _bubble is null when Add returned null; it is then never passed to the view.
             bool bubbleAlive = _bubble != null && _view.IsShown(_bubble);
-            if (_replyText.Append(new ReplyId(connection, turn), text, bubbleAlive))
+            if (_replyText.Append(reply, text, bubbleAlive))
             {
                 _bubble = _view.Add(_replyText.Text);
+                if (_bubble == null || _tags == null || _tagsReply != reply)
+                {
+                    return false;
+                }
+
+                _view.SetTags(_bubble, _tags);
+                return true;
             }
-            else
+
+            // Nothing to write when only tags came for the shown bubble: its text is unchanged.
+            if (text.Length > 0)
             {
                 _view.Set(_bubble, _replyText.Text);
             }
+
+            return false;
         }
 
         private static string Dots(int count)

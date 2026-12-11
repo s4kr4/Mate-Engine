@@ -37,6 +37,13 @@ namespace LLMUnitySamples
         public Color borderColor = new Color32(201, 210, 230, 255);
         public float borderWidth = 2f;
 
+        // VRMate: the tags under a reply for the tools it called. Kept fixed rather than following the theme's hue.
+        [Header("Tool Tags")]
+        public Color toolTagColor = new Color32(58, 74, 104, 255);
+        public Color toolTagFailedColor = new Color32(122, 38, 46, 255);
+        public Color toolTagFontColor = new Color32(232, 236, 244, 255);
+        public int toolTagFontSize = 12;
+
         [Header("LLM")]
         public LLMCharacter llmCharacter;
 
@@ -95,6 +102,8 @@ namespace LLMUnitySamples
         private bool initialized;
         // VRMate: made from playerMaterial and aiMaterial on the first bubble of each side, and destroyed with this ChatBot.
         private Material playerBorderMaterial, aiBorderMaterial;
+        // VRMate: both made from aiMaterial when the first tags are shown, each shared by all tags of that kind, and destroyed with this ChatBot.
+        private Material toolTagMaterial, toolTagFailedMaterial;
         private const string BorderColorProperty = "_MainColor";
 
 
@@ -178,6 +187,7 @@ namespace LLMUnitySamples
             if (speechPlayer != null || SpeechPlayer.Instance == null) return;
             speechPlayer = SpeechPlayer.Instance;
             speechPlayer.TextAppended += OnSpeechTextAppended;
+            speechPlayer.ToolsReported += OnSpeechToolsReported;
             // VRMate: through the event rather than read in Update, so the thinking bubble is added and removed while the
             // panel is closed too (Update does not run then). Read once here for thinking that started before this.
             speechPlayer.ThinkingChanged += OnSpeechThinkingChanged;
@@ -189,6 +199,7 @@ namespace LLMUnitySamples
             if (speechPlayer != null)
             {
                 speechPlayer.TextAppended -= OnSpeechTextAppended;
+                speechPlayer.ToolsReported -= OnSpeechToolsReported;
                 speechPlayer.ThinkingChanged -= OnSpeechThinkingChanged;
             }
             speechPlayer = null;
@@ -196,6 +207,8 @@ namespace LLMUnitySamples
             if (voiceInput != null) voiceInput.Detach();
             DestroyMaterial(playerBorderMaterial);
             DestroyMaterial(aiBorderMaterial);
+            DestroyMaterial(toolTagMaterial);
+            DestroyMaterial(toolTagFailedMaterial);
         }
 
         void OnSpeechTextAppended(long connection, long turn, string text)
@@ -207,6 +220,18 @@ namespace LLMUnitySamples
             // Opened first, so that AddBubble sees the panel active and scrolls to the new bubble.
             autoOpen.OnReply(text);
             aiReplyWriter.Append(connection, turn, text);
+        }
+
+        // VRMate: the tools aruka called become tags under the reply's text, opened first as for the reply's text.
+        void OnSpeechToolsReported(long connection, long turn, IReadOnlyList<ToolCall> calls)
+        {
+            if (inputBubble == null) return;
+            var tags = ToolMarks.Tags(calls);
+            // Without tags the writer shows nothing, so the panel is not opened either.
+            if (tags.Count == 0) return;
+            // OnReply opens for any non-empty text, and every tag from ToolMarks has a label.
+            autoOpen.OnReply(tags[0].Label);
+            aiReplyWriter.SetTags(connection, turn, tags);
         }
 
         // VRMate: the writer shows the dots bubble while thinking; thinking alone does not open the panel.
@@ -228,6 +253,8 @@ namespace LLMUnitySamples
             public void Set(Bubble bubble, string text) { bubble.SetText(text); owner.layoutDirty = true; }
 
             public bool IsShown(Bubble bubble) { return owner.chatBubbles.Contains(bubble); }
+
+            public void SetTags(Bubble bubble, IReadOnlyList<ToolTag> tags) { bubble.SetTags(tags, owner.ToolTagStyle()); owner.layoutDirty = true; }
 
             public void Remove(Bubble bubble)
             {
@@ -425,10 +452,32 @@ namespace LLMUnitySamples
         // border keeps the bubble's shader and fading. A copy, as the bubble material itself must keep its own _MainColor.
         Material BorderMaterial(Material background, ref Material border)
         {
+            return TintedCopy(background, ref border, " (Border)", borderColor);
+        }
+
+        // VRMate: the tags use the AI bubble's material the way the border does, one copy per colour, so that they fade
+        // with the bubble. The colour is set on every call, so a change to the fields shows on the next tags.
+        ToolTagUI ToolTagStyle()
+        {
+            return new ToolTagUI
+            {
+                color = toolTagColor,
+                failedColor = toolTagFailedColor,
+                material = TintedCopy(aiMaterial, ref toolTagMaterial, " (Tool Tag)", toolTagColor),
+                failedMaterial = TintedCopy(aiMaterial, ref toolTagFailedMaterial, " (Failed Tool Tag)", toolTagFailedColor),
+                fontColor = toolTagFontColor,
+                fontSize = toolTagFontSize,
+                textMaterial = aiTextMaterial
+            };
+        }
+
+        // VRMate: a copy of background with color in _MainColor, made once into copy; null without a background.
+        static Material TintedCopy(Material background, ref Material copy, string suffix, Color color)
+        {
             if (background == null) return null;
-            if (border == null) border = new Material(background) { name = background.name + " (Border)" };
-            if (border.HasProperty(BorderColorProperty)) border.SetColor(BorderColorProperty, borderColor);
-            return border;
+            if (copy == null) copy = new Material(background) { name = background.name + suffix };
+            if (copy.HasProperty(BorderColorProperty)) copy.SetColor(BorderColorProperty, color);
+            return copy;
         }
 
         static void DestroyMaterial(Material material)
@@ -552,14 +601,24 @@ namespace LLMUnitySamples
 
         public void UpdateBubblePositions()
         {
+            // VRMate: a layout group on chatContainer (the chat panel in the scene has one, with a ContentSizeFitter) places
+            // the bubbles and sizes the container on every layout rebuild, setting their anchors to its top-left corner.
+            // Positions written here, which count from the bottom, would then hold only until the next rebuild, and put the
+            // bubbles above the container in between, so the group is left as the only one to place them.
+            // For the same reason the off-screen trim is not judged then: the container's height is the group's, not y, and
+            // may not be decided yet (it stays 0 while the panel is closed and until the first rebuild after it opens), so
+            // comparing y with it would trim bubbles that are on screen. Checked with enabled rather than isActiveAndEnabled
+            // so that this holds while the panel is closed too, when the group places the bubbles as soon as it opens.
+            LayoutGroup layoutGroup = chatContainer.GetComponent<LayoutGroup>();
+            bool placedByLayoutGroup = layoutGroup != null && layoutGroup.enabled;
             float y = bottomPadding;
             for (int i = chatBubbles.Count - 1; i >= 0; i--)
             {
                 Bubble bubble = chatBubbles[i];
                 RectTransform childRect = bubble.GetRectTransform();
-                childRect.anchoredPosition = new Vector2(childRect.anchoredPosition.x, y);
+                if (!placedByLayoutGroup) childRect.anchoredPosition = new Vector2(childRect.anchoredPosition.x, y);
 
-                if (enableOffscreenTrim)
+                if (enableOffscreenTrim && !placedByLayoutGroup)
                 {
                     float containerHeight = chatContainer.GetComponent<RectTransform>().rect.height;
                     if (y > containerHeight && lastBubbleOutsideFOV == -1)
@@ -570,6 +629,7 @@ namespace LLMUnitySamples
 
                 y += bubble.GetSize().y + bubbleSpacing;
             }
+            if (placedByLayoutGroup) return;
             var contentRect = chatContainer.GetComponent<RectTransform>();
             contentRect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, y + bottomPadding);
         }
