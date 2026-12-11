@@ -1,7 +1,9 @@
 ﻿using UnityEngine;
 using UnityEngine.UI;
 using System;
+using System.Collections.Generic;
 using LLMUnity;
+using VRMate;
 
 namespace LLMUnitySamples
 {
@@ -24,6 +26,19 @@ namespace LLMUnitySamples
         public float borderWidth;
     }
 
+    // VRMate: how the tool tags under a reply look. A material that has _MainColor takes the colour from there, as the
+    // bubble shader does; without one, the Image's own colour is used.
+    struct ToolTagUI
+    {
+        public Color color;
+        public Color failedColor;
+        public Material material;
+        public Material failedMaterial;
+        public Color fontColor;
+        public int fontSize;
+        public Material textMaterial;
+    }
+
     public class RectTransformResizeHandler : MonoBehaviour
     {
         EmptyCallback callback;
@@ -37,6 +52,43 @@ namespace LLMUnitySamples
         {
             callback?.Invoke();
         }
+    }
+
+    // VRMate: makes the text's layout height include the tool tags at its bottom, so that whatever sizes the text (its own
+    // ContentSizeFitter, or the layout group of the chat container in the scene) leaves room for them, and the background,
+    // the border and GetSize, which follow the text's rect, hold them too. Above Text's layout priority so that its height
+    // is used; without tags it gives none, and the text is sized by Text alone as before. Empty text adds no line, so a
+    // bubble with only tags is as tall as its tags. ExecuteAlways, as LayoutUtility skips behaviours that are not active.
+    [ExecuteAlways]
+    public class BubbleTagsLayout : MonoBehaviour, ILayoutElement
+    {
+        Text text;
+        float tagsHeight;
+
+        public void SetTagsHeight(Text text, float tagsHeight)
+        {
+            this.text = text;
+            this.tagsHeight = tagsHeight;
+            LayoutRebuilder.MarkLayoutForRebuild((RectTransform)transform);
+        }
+
+        public float preferredHeight
+        {
+            get
+            {
+                if (tagsHeight <= 0f || text == null) return -1f;
+                return (string.IsNullOrEmpty(text.text) ? 0f : text.preferredHeight) + tagsHeight;
+            }
+        }
+
+        public int layoutPriority => 1;
+        public float minWidth => -1f;
+        public float preferredWidth => -1f;
+        public float flexibleWidth => -1f;
+        public float minHeight => -1f;
+        public float flexibleHeight => -1f;
+        public void CalculateLayoutInputHorizontal() { }
+        public void CalculateLayoutInputVertical() { }
     }
 
     class Bubble
@@ -220,11 +272,155 @@ namespace LLMUnitySamples
         public void SetText(string text)
         {
             bubbleObject.GetComponent<Text>().text = text;
+            // VRMate: the gap between the text and the tags depends on whether there is text.
+            if (tagObjects.Count > 0) PlaceTags();
         }
 
         public void Destroy()
         {
             UnityEngine.Object.Destroy(bubbleObject);
+        }
+
+        // VRMate: tool tags, each a rounded background with a label, laid out in rows under the body. They are children of
+        // the text, anchored to the bottom of its rect, which BubbleTagsLayout makes tall enough for the body and the tags;
+        // the body is drawn from the top. So the tags are inside the text's rect, and whatever places and sizes the text,
+        // and the background, the border and GetSize that follow it, count them without being told.
+        const string ToolTagName = "ToolTag";
+        const float TagGapToText = 6f;
+        const float TagGapX = 4f;
+        const float TagGapY = 4f;
+        const float TagPaddingX = 6f;
+        const float TagPaddingY = 2f;
+        // The corner radius of a tag's background, as a share of its height. The bubble's sprite has corners as wide as a
+        // whole tag is tall, and Unity would shrink them to half the height, which draws a pill.
+        const float TagCornerRatio = 0.25f;
+        private readonly List<GameObject> tagObjects = new List<GameObject>();
+        private TagFlowResult tagFlow;
+
+        public void SetTags(IReadOnlyList<ToolTag> tags, ToolTagUI ui)
+        {
+            foreach (var tagObject in tagObjects) DestroyObject(tagObject);
+            tagObjects.Clear();
+            tagFlow = null;
+
+            var widths = new List<float>();
+            float rowHeight = 0f;
+            if (tags != null)
+            {
+                foreach (var tag in tags)
+                {
+                    if (tag == null || string.IsNullOrEmpty(tag.Label)) continue;
+                    Text label;
+                    tagObjects.Add(CreateTagObject(tag, ui, out label));
+                    // Whole pixels, so the label is never a fraction wider than the room it is given.
+                    widths.Add(Mathf.Ceil(label.preferredWidth) + 2 * TagPaddingX);
+                    rowHeight = Mathf.Max(rowHeight, Mathf.Ceil(label.preferredHeight) + 2 * TagPaddingY);
+                }
+            }
+
+            if (tagObjects.Count > 0)
+            {
+                float maxWidth = bubbleObject.GetComponent<RectTransform>().sizeDelta.x;
+                tagFlow = TagFlow.Layout(widths, maxWidth, rowHeight, TagGapX, TagGapY);
+                for (int i = 0; i < tagObjects.Count; i++)
+                {
+                    tagObjects[i].GetComponent<RectTransform>().sizeDelta = new Vector2(widths[i], rowHeight);
+                    SetCornerRadius(tagObjects[i].GetComponent<Image>(), rowHeight * TagCornerRatio);
+                }
+            }
+
+            PlaceTags();
+        }
+
+        GameObject CreateTagObject(ToolTag tag, ToolTagUI ui, out Text label)
+        {
+            GameObject tagObject = new GameObject(ToolTagName, typeof(RectTransform), typeof(Image));
+            tagObject.transform.SetParent(bubbleObject.transform, false);
+            RectTransform tagRect = tagObject.GetComponent<RectTransform>();
+            // The bottom-left corner of the text's rect, so the tags stay at its bottom as the body grows above them.
+            tagRect.anchorMin = Vector2.zero;
+            tagRect.anchorMax = Vector2.zero;
+            tagRect.pivot = new Vector2(0f, 1f);
+
+            Image background = tagObject.GetComponent<Image>();
+            background.type = Image.Type.Sliced;
+            background.sprite = bubbleUI.sprite;
+            background.raycastTarget = false;
+            Material material = tag.Ok ? ui.material : ui.failedMaterial;
+            if (material != null)
+            {
+                background.material = material;
+                // The bubble shader takes its colour from _MainColor and only the alpha from the vertex colour.
+                background.color = Color.white;
+            }
+            else
+            {
+                background.color = tag.Ok ? ui.color : ui.failedColor;
+            }
+
+            GameObject labelObject = new GameObject("Label", typeof(RectTransform), typeof(Text));
+            labelObject.transform.SetParent(tagObject.transform, false);
+            RectTransform labelRect = labelObject.GetComponent<RectTransform>();
+            SyncParentRectTransform(labelRect);
+            labelRect.offsetMin = new Vector2(TagPaddingX, TagPaddingY);
+            labelRect.offsetMax = new Vector2(-TagPaddingX, -TagPaddingY);
+
+            label = labelObject.GetComponent<Text>();
+            if (bubbleUI.font != null) label.font = bubbleUI.font;
+            label.fontSize = ui.fontSize;
+            label.color = ui.fontColor;
+            if (ui.textMaterial != null) label.material = ui.textMaterial;
+            label.alignment = TextAnchor.MiddleCenter;
+            // One line that is never cut, even if the font measures a little wider once the panel is shown.
+            label.horizontalOverflow = HorizontalWrapMode.Overflow;
+            label.verticalOverflow = VerticalWrapMode.Overflow;
+            label.raycastTarget = false;
+            label.text = tag.Label;
+            return tagObject;
+        }
+
+        // Puts the tags at the bottom of the text's rect and makes the rect that much taller than the body (with a gap
+        // between them only when there is a body).
+        void PlaceTags()
+        {
+            float tagsHeight = 0f;
+            if (tagFlow != null)
+            {
+                float gap = string.IsNullOrEmpty(GetText()) ? 0f : TagGapToText;
+                tagsHeight = gap + tagFlow.Height;
+                for (int i = 0; i < tagObjects.Count; i++)
+                {
+                    TagPosition position = tagFlow.Positions[i];
+                    tagObjects[i].GetComponent<RectTransform>().anchoredPosition = new Vector2(position.X, tagFlow.Height - position.Y);
+                }
+            }
+
+            BubbleTagsLayout layout = bubbleObject.GetComponent<BubbleTagsLayout>();
+            if (layout == null)
+            {
+                if (tagsHeight <= 0f) return;
+                layout = bubbleObject.AddComponent<BubbleTagsLayout>();
+            }
+            layout.SetTagsHeight(bubbleObject.GetComponent<Text>(), tagsHeight);
+        }
+
+        // Sets how many pixels of the sprite make one unit, so that the sprite's widest border is drawn radius wide.
+        static void SetCornerRadius(Image image, float radius)
+        {
+            Sprite sprite = image.sprite;
+            if (sprite == null || radius <= 0f || image.pixelsPerUnit <= 0f) return;
+            Vector4 border = sprite.border;
+            float widest = Mathf.Max(Mathf.Max(border.x, border.y), Mathf.Max(border.z, border.w));
+            if (widest <= 0f) return;
+            image.pixelsPerUnitMultiplier = widest / (image.pixelsPerUnit * radius);
+        }
+
+        // Object.Destroy cannot be used outside play mode.
+        static void DestroyObject(GameObject target)
+        {
+            if (target == null) return;
+            if (Application.isPlaying) UnityEngine.Object.Destroy(target);
+            else UnityEngine.Object.DestroyImmediate(target);
         }
     }
 

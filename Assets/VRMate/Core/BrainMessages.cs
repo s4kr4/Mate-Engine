@@ -225,6 +225,40 @@ namespace VRMate
         public string Text { get; }
     }
 
+    /// <summary>One tool the brain called in a turn.</summary>
+    public sealed class ToolCall
+    {
+        public ToolCall(string name, bool ok)
+        {
+            Name = name;
+            Ok = ok;
+        }
+
+        /// <summary>
+        /// The tool's name exactly as received (any string, never rewritten), or null when the brain was asked for a
+        /// tool it does not list. It comes from the LLM's output, so it is never shown as it is.
+        /// </summary>
+        public string Name { get; }
+
+        /// <summary>False when the tool returned a failure.</summary>
+        public bool Ok { get; }
+    }
+
+    public sealed class ToolsMessage : BrainMessage
+    {
+        public ToolsMessage(long turn, IReadOnlyList<ToolCall> calls)
+        {
+            Turn = turn;
+            Calls = new List<ToolCall>(calls).AsReadOnly();
+        }
+
+        /// <summary>The reply these calls were made for: the same turn as its says.</summary>
+        public long Turn { get; }
+
+        /// <summary>The calls in the order they were made; at least one. Never null.</summary>
+        public IReadOnlyList<ToolCall> Calls { get; }
+    }
+
     public sealed class IgnoredMessage : BrainMessage
     {
         public IgnoredMessage(string reason)

@@ -116,6 +116,11 @@ namespace VRMate.Tests
                 Calls.Add(new Call(CallKind.Set, bubble, text));
             }
 
+            // タグは ReplyBubbleWriterMarksTests で確かめる。ここではタグを渡さないので呼ばれない
+            public void SetTags(FakeBubble bubble, IReadOnlyList<ToolTag> tags)
+            {
+            }
+
             public bool IsShown(FakeBubble bubble)
             {
                 if (bubble == null)

@@ -311,11 +311,12 @@ namespace VRMate.Tests
             var parameterList = match.Groups[1].Value.Trim();
             if (parameterList.Length > 0)
             {
-                foreach (var parameter in parameterList.Split(','))
+                foreach (var parameter in SplitParameters(parameterList))
                 {
-                    var parts = Squash(parameter).Split(' ');
-                    Assert.That(parts.Length, Is.EqualTo(2), name + " のパラメーターが「型 名前」の形ではない: " + parameter.Trim());
-                    parameterNames.Add(parts[1].TrimStart('@'));
+                    // 型がジェネリック（IReadOnlyList<ToolCall> など）でも、最後の識別子を名前とする
+                    var parts = Regex.Match(parameter.Trim(), @"^\S.*\s@?([A-Za-z_]\w*)$", RegexOptions.Singleline);
+                    Assert.That(parts.Success, Is.True, name + " のパラメーターが「型 名前」の形ではない: " + parameter.Trim());
+                    parameterNames.Add(parts.Groups[1].Value);
                 }
             }
 
@@ -337,6 +338,34 @@ namespace VRMate.Tests
 
             Assert.That(end, Is.LessThan(scope.Text.Length), name + " の式本体の終わりが見つからない");
             return new Method(parameterNames, new Span(scope.Text.Substring(expressionStart, end + 1 - expressionStart), scope.Start + expressionStart));
+        }
+
+        /// <summary>パラメーターの並びを、&lt; &gt; の外にある , で分ける。</summary>
+        private static List<string> SplitParameters(string list)
+        {
+            var parts = new List<string>();
+            var depth = 0;
+            var start = 0;
+            for (var i = 0; i < list.Length; i++)
+            {
+                var c = list[i];
+                if (c == '<')
+                {
+                    depth++;
+                }
+                else if (c == '>')
+                {
+                    depth--;
+                }
+                else if (c == ',' && depth == 0)
+                {
+                    parts.Add(list.Substring(start, i - start));
+                    start = i + 1;
+                }
+            }
+
+            parts.Add(list.Substring(start));
+            return parts;
         }
 
         /// <summary>ChatBot の直下に宣言された ReplyBubbleWriter&lt;Bubble&gt; 型のフィールドの名前。1 つも無ければテストを失敗させる。</summary>

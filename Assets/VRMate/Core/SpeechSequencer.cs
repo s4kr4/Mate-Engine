@@ -104,6 +104,24 @@ namespace VRMate
         public PointTargetKind Target { get; }
     }
 
+    public sealed class ShowToolMarks : SpeechAction
+    {
+        public ShowToolMarks(long connection, long turn, IReadOnlyList<ToolCall> calls)
+        {
+            Connection = connection;
+            Turn = turn;
+            Calls = calls;
+        }
+
+        /// <summary>The same number AppendText carries at this point: a turn only identifies a reply within one connection.</summary>
+        public long Connection { get; }
+
+        public long Turn { get; }
+
+        /// <summary>The calls as received, in order.</summary>
+        public IReadOnlyList<ToolCall> Calls { get; }
+    }
+
     /// <summary>
     /// Orders says: at most one plays at a time, the rest wait in arrival order up to maxPending.
     /// Every say that is not cancelled gets exactly one "played"; "started" comes after its text is
@@ -222,6 +240,20 @@ namespace VRMate
         public void OnLook(LookTargetKind target)
         {
             ShowLook(target);
+        }
+
+        /// <summary>
+        /// Shown at once, without touching the says: the marks are kept as tags below their reply's text, so they need
+        /// not wait for the says still queued. Nothing is sent to the brain.
+        /// </summary>
+        public void OnTools(ToolsMessage tools)
+        {
+            if (tools == null)
+            {
+                throw new ArgumentNullException(nameof(tools));
+            }
+
+            _actions.Add(new ShowToolMarks(_connection, tools.Turn, tools.Calls));
         }
 
         public void OnCancel()
