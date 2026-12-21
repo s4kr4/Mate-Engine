@@ -26,7 +26,9 @@ namespace VRMate
 
     /// <summary>
     /// Writes replies into bubbles, one bubble per reply. The bubble's displayed text is rewritten (Markdown turned
-    /// into tags), so each bubble is always given the reply's raw text as received, never its displayed text.
+    /// into tags), so each bubble is always given the reply's raw text, never its displayed text. The raw text is
+    /// given as received except for its leading white space, which is left out: an LLM's output can start with line
+    /// breaks, which would leave the bubble's first line empty.
     /// A new bubble is started for another reply or when the current bubble is no longer shown.
     /// While thinking, a bubble of one to three dots shows; the next reply text is written into it instead of a new
     /// bubble, and it is removed if thinking ends before any text came. A bubble trimmed away is never touched again.
@@ -169,7 +171,7 @@ namespace VRMate
                     // The dots bubble holds no reply yet: this text starts it, whichever reply it belongs to.
                     _replyText.Append(reply, text, false);
                     _bubble = thinkingBubble;
-                    _view.Set(_bubble, _replyText.Text);
+                    _view.Set(_bubble, BubbleText());
                     return false;
                 }
             }
@@ -178,7 +180,7 @@ namespace VRMate
             bool bubbleAlive = _bubble != null && _view.IsShown(_bubble);
             if (_replyText.Append(reply, text, bubbleAlive))
             {
-                _bubble = _view.Add(_replyText.Text);
+                _bubble = _view.Add(BubbleText());
                 if (_bubble == null || _tags == null || _tagsReply != reply)
                 {
                     return false;
@@ -191,10 +193,16 @@ namespace VRMate
             // Nothing to write when only tags came for the shown bubble: its text is unchanged.
             if (text.Length > 0)
             {
-                _view.Set(_bubble, _replyText.Text);
+                _view.Set(_bubble, BubbleText());
             }
 
             return false;
+        }
+
+        /// <summary>The reply's raw text without its leading white space (char.IsWhiteSpace), as the bubble shows it.</summary>
+        private string BubbleText()
+        {
+            return _replyText.Text.TrimStart();
         }
 
         private static string Dots(int count)
