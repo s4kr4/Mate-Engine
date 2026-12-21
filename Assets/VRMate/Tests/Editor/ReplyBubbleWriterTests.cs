@@ -7,8 +7,10 @@ namespace VRMate.Tests
 {
     /// <summary>
     /// ReplyBubbleWriter は、返事（connection と turn の組）ごとに吹き出しを 1 つ作り、その吹き出しに
-    /// 「最後に始め直してから同じ返事で受け取った text を、受け取った順にすべてつないだ文字列」を書く。
-    /// 表示中の文字列は読み戻さず、中身を一切変えない。吹き出しが無い・表示されていない・別の返事なら、その text から始め直す。
+    /// 「最後に始め直してから同じ返事で受け取った text を、受け取った順にすべてつないだ文字列から、先頭に続く空白文字を除いたもの」を書く。
+    /// 表示中の文字列は読み戻さず、先頭の空白文字（char.IsWhiteSpace が真になる文字）を除くほかは中身を変えない。
+    /// 吹き出しが無い・表示されていない・別の返事なら、その text から始め直す。
+    /// 先頭の空白の除き方は ReplyBubbleWriterLeadingWhitespaceTests で確かめる。
     /// 偽の view で Add / Set / IsShown の呼び出しを記録して確かめる。
     /// </summary>
     public class ReplyBubbleWriterTests
@@ -294,7 +296,7 @@ namespace VRMate.Tests
             Assert.That(asked, Has.All.SameAs(view.Bubbles[0]), "IsShown に Add が返した吹き出しのほかを渡した: " + view.Describe());
         }
 
-        // ---- 中身を変えない ----
+        // ---- 先頭の空白のほかは中身を変えない ----
 
         private static IEnumerable<TestCaseData> PreservedTexts()
         {
@@ -303,15 +305,12 @@ namespace VRMate.Tests
             yield return new TestCaseData("~~").SetName("Append_KeepsTextUnchanged_WhenTextIsDoubleTilde");
             yield return new TestCaseData("# ").SetName("Append_KeepsTextUnchanged_WhenTextIsHeadingMark");
             yield return new TestCaseData("- ").SetName("Append_KeepsTextUnchanged_WhenTextIsListMark");
-            yield return new TestCaseData("\n").SetName("Append_KeepsTextUnchanged_WhenTextIsLineFeedOnly");
-            yield return new TestCaseData("\r\n").SetName("Append_KeepsTextUnchanged_WhenTextIsCrLfOnly");
             yield return new TestCaseData("一行目\r\n二行目\r\n").SetName("Append_KeepsTextUnchanged_WhenTextHasCrLf");
             yield return new TestCaseData("<b>太字</b>").SetName("Append_KeepsTextUnchanged_WhenTextLooksLikeTag");
             yield return new TestCaseData("<color=#ff0000>赤</color>").SetName("Append_KeepsTextUnchanged_WhenTextLooksLikeColorTag");
             yield return new TestCaseData(char.ConvertFromUtf32(0x1F600) + "と" + char.ConvertFromUtf32(0x20BB7)).SetName("Append_KeepsTextUnchanged_WhenTextHasSurrogatePairs");
-            yield return new TestCaseData("  前後に空白  ").SetName("Append_KeepsTextUnchanged_WhenTextHasSurroundingSpaces");
-            yield return new TestCaseData("\t\u3000全角空白とタブ\u3000\t").SetName("Append_KeepsTextUnchanged_WhenTextHasTabsAndIdeographicSpaces");
-            yield return new TestCaseData(" ").SetName("Append_KeepsTextUnchanged_WhenTextIsSingleSpace");
+            yield return new TestCaseData("後ろに空白  ").SetName("Append_KeepsTextUnchanged_WhenTextHasTrailingSpaces");
+            yield return new TestCaseData("途中と後ろに\t\u3000全角空白とタブ\u3000\t").SetName("Append_KeepsTextUnchanged_WhenTextHasTabsAndIdeographicSpacesAfterFirstChar");
             yield return new TestCaseData("がとパ").SetName("Append_KeepsTextUnchanged_WhenTextHasCombiningMarks");
         }
 
@@ -332,6 +331,36 @@ namespace VRMate.Tests
             AssertSet(writes[2], writes[0].Bubble, text + text + "続き", "3 文目");
         }
 
+        // 空白文字で始まる text は、返事の先頭に来ると先頭の空白を除かれるので、返事が始まったあとの text として確かめる
+        private static IEnumerable<TestCaseData> PreservedTextsAfterReplyStarted()
+        {
+            const char ideographicSpace = (char)0x3000;
+            yield return new TestCaseData("\n").SetName("Append_KeepsLaterTextUnchanged_WhenTextIsLineFeedOnly");
+            yield return new TestCaseData("\r\n").SetName("Append_KeepsLaterTextUnchanged_WhenTextIsCrLfOnly");
+            yield return new TestCaseData("  前後に空白  ").SetName("Append_KeepsLaterTextUnchanged_WhenTextHasSurroundingSpaces");
+            yield return new TestCaseData("\t" + ideographicSpace + "全角空白とタブ" + ideographicSpace + "\t").SetName("Append_KeepsLaterTextUnchanged_WhenTextHasTabsAndIdeographicSpaces");
+            yield return new TestCaseData(" ").SetName("Append_KeepsLaterTextUnchanged_WhenTextIsSingleSpace");
+        }
+
+        [TestCaseSource(nameof(PreservedTextsAfterReplyStarted))]
+        public void Append_KeepsLaterTextUnchanged(string text)
+        {
+            var view = new FakeView();
+            var writer = new ReplyBubbleWriter<FakeBubble>(view);
+
+            writer.Append(Connection, Turn, "最初の文。");
+            writer.Append(Connection, Turn, text);
+            writer.Append(Connection, Turn, text);
+            writer.Append(Connection, Turn, "続き");
+
+            var writes = view.Writes();
+            Assert.That(writes.Count, Is.EqualTo(4), view.Describe());
+            AssertAdd(writes[0], "最初の文。", "1 文目");
+            AssertSet(writes[1], writes[0].Bubble, "最初の文。" + text, "2 文目");
+            AssertSet(writes[2], writes[0].Bubble, "最初の文。" + text + text, "3 文目");
+            AssertSet(writes[3], writes[0].Bubble, "最初の文。" + text + text + "続き", "4 文目");
+        }
+
         [Test]
         public void Append_JoinsSurrogatePairSplitAcrossTexts()
         {
@@ -341,7 +370,7 @@ namespace VRMate.Tests
         }
 
         [Test]
-        public void Append_KeepsTextUnchanged_WhenItStartsOverWithSurroundingSpaces()
+        public void Append_RemovesOnlyLeadingSpaces_WhenItStartsOverWithSurroundingSpaces()
         {
             var view = new FakeView();
             var writer = new ReplyBubbleWriter<FakeBubble>(view);
@@ -351,7 +380,7 @@ namespace VRMate.Tests
 
             var writes = view.Writes();
             Assert.That(writes.Count, Is.EqualTo(2), view.Describe());
-            AssertAdd(writes[1], "  次の返事\r\n", "別の返事の最初の文");
+            AssertAdd(writes[1], "次の返事\r\n", "別の返事の最初の文");
         }
 
         // ---- null と空文字 ----

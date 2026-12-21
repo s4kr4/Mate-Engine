@@ -292,7 +292,7 @@ namespace VRMate.Tests
         [TestCase("- 項目\n- 項目")]
         [TestCase("**太字**")]
         [TestCase("<b>タグ</b>")]
-        [TestCase("  前後に空白  ")]
+        [TestCase("途中の  空白と後ろの空白  ")]
         public void Text_IsOnlyReceivedText_WithOrWithoutTags(string text)
         {
             var writer = NewWriter(out var view);

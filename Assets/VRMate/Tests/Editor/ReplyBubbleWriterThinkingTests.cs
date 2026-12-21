@@ -392,9 +392,9 @@ namespace VRMate.Tests
             AssertSet(writes[3], bubble, "前半。後半。最後。", "3 文目");
         }
 
-        /// <summary>返事の文は、考え中の吹き出しに書くときも中身を変えない。</summary>
+        /// <summary>返事の文は、考え中の吹き出しに書くときも、先頭の空白文字を除くほかは中身を変えない（先頭の空白は ReplyBubbleWriterLeadingWhitespaceTests で確かめる）。</summary>
         [TestCase("**太字**と\r\n改行")]
-        [TestCase("  前後に空白  ")]
+        [TestCase("途中の  空白と後ろの空白  ")]
         [TestCase("\u30FB\u30FB\u30FB")]
         [TestCase("<b>タグ</b>")]
         public void Append_KeepsTextUnchanged_WhenWritingOnThinkingBubble(string text)
