@@ -1,4 +1,4 @@
-﻿using UnityEngine;
+using UnityEngine;
 using UnityEngine.UI;
 using System;
 using System.Collections.Generic;
@@ -7,6 +7,59 @@ using VRMate;
 
 namespace LLMUnitySamples
 {
+    // The fill and hollow frame share the same eight points along their common edge.
+    sealed class ChamferedBubbleImage : Image
+    {
+        public float frameWidth;
+        public float cornerCut;
+
+        static Vector2 Point(Vector2 half, float cut, int index)
+        {
+            int corner = index / 2;
+            bool onVertical = index == 0 || index == 3 || index == 4 || index == 7;
+            Vector2 p = half - (onVertical ? Vector2.up : Vector2.right) * cut;
+            if (corner == 1 || corner == 2) p.x = -p.x;
+            if (corner >= 2) p.y = -p.y;
+            return p;
+        }
+
+        protected override void OnPopulateMesh(VertexHelper mesh)
+        {
+            mesh.Clear();
+            Rect rect = rectTransform.rect;
+            Vector2 half = rect.size * 0.5f;
+            float limit = Mathf.Min(half.x, half.y);
+            if (limit <= 0f) return;
+            float width = Mathf.Min(frameWidth, limit);
+            float cut = Mathf.Clamp(cornerCut, 0f, limit - width);
+            // Offset the diagonal by the same perpendicular distance as the straight sides.
+            float outerCut = cut + width * (2f - Mathf.Sqrt(2f));
+            Vector2 uv = Vector2.one * 0.5f;
+            if (sprite != null)
+            {
+                Vector4 bounds = UnityEngine.Sprites.DataUtility.GetInnerUV(sprite);
+                uv = new Vector2(bounds.x + bounds.z, bounds.y + bounds.w) * 0.5f;
+            }
+            for (int i = 0; i < 8; i++)
+            {
+                mesh.AddVert(rect.center + Point(half, outerCut, i), color, uv);
+                if (width > 0f)
+                    mesh.AddVert(rect.center + Point(half - Vector2.one * width, cut, i), color, uv);
+            }
+            if (width == 0f)
+            {
+                for (int i = 1; i < 7; i++) mesh.AddTriangle(0, i + 1, i);
+                return;
+            }
+            for (int i = 0; i < 16; i += 2)
+            {
+                int next = (i + 2) % 16;
+                mesh.AddTriangle(i, i + 1, next);
+                mesh.AddTriangle(next, i + 1, next + 1);
+            }
+        }
+    }
+
     struct BubbleUI
     {
         public Sprite sprite;
@@ -170,14 +223,15 @@ namespace LLMUnitySamples
 
         protected GameObject CreateImageObject(Transform parent, string name)
         {
-            GameObject imageObject = new GameObject(name, typeof(RectTransform), typeof(Image), typeof(Canvas));
+            GameObject imageObject = new GameObject(name, typeof(RectTransform), typeof(ChamferedBubbleImage), typeof(Canvas));
             imageObject.transform.SetParent(parent);
             RectTransform imageRectTransform = imageObject.GetComponent<RectTransform>();
-            Image bubbleImage = imageObject.GetComponent<Image>();
+            var bubbleImage = imageObject.GetComponent<ChamferedBubbleImage>();
 
             bubbleImage.type = Image.Type.Sliced;
             bubbleImage.sprite = bubbleUI.sprite;
             bubbleImage.color = bubbleUI.bubbleColor;
+            bubbleImage.cornerCut = bubbleUI.cornerRadius;
             if (bubbleUI.cornerRadius > 0) SetCornerRadius(bubbleImage, bubbleUI.cornerRadius);
             return imageObject;
         }
@@ -186,7 +240,7 @@ namespace LLMUnitySamples
         // Anchored to the text like the background, so it follows the text's size without waiting for a layout pass.
         GameObject CreateBorderObject(Transform parent, BubbleUI bubbleUI)
         {
-            GameObject borderObject = new GameObject("Border", typeof(RectTransform), typeof(Image), typeof(Canvas));
+            GameObject borderObject = new GameObject("Border", typeof(RectTransform), typeof(ChamferedBubbleImage), typeof(Canvas));
             borderObject.transform.SetParent(parent, false);
             RectTransform borderRectTransform = borderObject.GetComponent<RectTransform>();
             borderRectTransform.localScale = Vector3.one;
@@ -195,11 +249,12 @@ namespace LLMUnitySamples
             borderRectTransform.offsetMin = new Vector2(-outset, -outset);
             borderRectTransform.offsetMax = new Vector2(outset, outset);
 
-            Image borderImage = borderObject.GetComponent<Image>();
+            var borderImage = borderObject.GetComponent<ChamferedBubbleImage>();
             borderImage.type = Image.Type.Sliced;
             borderImage.sprite = bubbleUI.sprite;
             borderImage.color = bubbleUI.borderColor;
-            // VRMate: the border reaches borderWidth past the background on every side, so this keeps the corners concentric.
+            borderImage.frameWidth = bubbleUI.borderWidth;
+            borderImage.cornerCut = bubbleUI.cornerRadius;
             if (bubbleUI.cornerRadius > 0) SetCornerRadius(borderImage, bubbleUI.cornerRadius + bubbleUI.borderWidth);
             // VRMate: the border reaches past the background, and those few pixels should not catch clicks meant for what is behind.
             borderImage.raycastTarget = false;
@@ -504,6 +559,8 @@ namespace LLMUnitySamples
         public void FixCaretSorting()
         {
             GameObject caret = GameObject.Find($"{inputField.name} Input Caret");
+            // Unity may create the caret after activation, during the next canvas rebuild.
+            if (caret == null) return;
             Canvas bubbleCanvas = caret.GetComponent<Canvas>();
             if (bubbleCanvas == null)
             {

@@ -159589,6 +159589,10 @@ MonoBehaviour:
   roundedSprite16: {fileID: 21300000, guid: 7f5b8d8ec16099b49a0d8a41bf746138, type: 3}
   roundedSprite32: {fileID: 21300000, guid: 7f5b8d8ec16099b49a0d8a41bf746138, type: 3}
   roundedSprite64: {fileID: 21300000, guid: 7f5b8d8ec16099b49a0d8a41bf746138, type: 3}
+  borderColor: {r: 0.7882353, g: 0.8235294, b: 0.9019608, a: 1}
+  borderWidth: 2
+  messageTransparency: 20
+  bubbleCornerRadius: 16
   llmCharacter: {fileID: 7063969291654908835}
   inputPlaceholder: Talk to me!
   streamAudioSource: {fileID: 1197370323}

@@ -91,6 +91,121 @@ namespace VRMate.Tests
             Assert.That((float)width.GetValue(scene.ChatBot), Is.EqualTo(DefaultBorderWidth).Within(Tolerance), "borderWidth の既定");
         }
 
+        [TestCase(true, 100f)]
+        [TestCase(false, 100f)]
+        [TestCase(true, 35f)]
+        [TestCase(false, 35f)]
+        public void TransparentMessages_ApplyToInputBackground(bool isPlayer, float percent)
+        {
+            var scene = Arrange();
+            SetField(scene.ChatBot, "messageTransparency", percent);
+            Initialize(scene);
+
+            var bubble = AddBubble(scene, isPlayer);
+            Assert.That(BackgroundImage(bubble).color.a, Is.EqualTo(1f - percent / 100f).Within(0.001f));
+            Assert.That(FindBorder(bubble).enabled, Is.True);
+            var input = InputBubbleOf(scene);
+            Assert.That(BackgroundImage(input).color.a, Is.EqualTo(1f - percent / 100f).Within(0.001f));
+            Assert.That(FindBorder(input), Is.Not.Null);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ChangingTransparency_UpdatesExistingMessages(bool isPlayer)
+        {
+            var scene = Arrange();
+            Initialize(scene);
+            var bubble = AddBubble(scene, isPlayer);
+            foreach (float percent in new[] { 100f, 20f, 0f })
+            {
+                SetField(scene.ChatBot, "messageTransparency", percent);
+                InvokeOn(scene.ChatBot, "LateUpdate");
+                Assert.That(BackgroundImage(bubble).color.a, Is.EqualTo(1f - percent / 100f).Within(0.001f));
+                Assert.That(FindBorder(bubble).enabled, Is.True);
+                var input = InputBubbleOf(scene);
+                Assert.That(BackgroundImage(input).color.a, Is.EqualTo(1f - percent / 100f).Within(0.001f));
+                Assert.That(FindBorder(input).enabled, Is.True);
+            }
+        }
+
+        [Test]
+        public void PreviewMessages_AddsOnePairOnlyToEmptyChat()
+        {
+            var scene = Arrange();
+            Initialize(scene);
+            InvokeOn(scene.ChatBot, "PreviewMessages");
+            InvokeOn(scene.ChatBot, "PreviewMessages");
+            var messages = (System.Collections.IList)GetField(scene.ChatBot, "chatBubbles");
+            Assert.That(messages.Count, Is.EqualTo(2));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TransparentBubble_BorderLeavesCenterEmpty(bool input)
+        {
+            var scene = Arrange();
+            SetField(scene.ChatBot, "messageTransparency", 100f);
+            Initialize(scene);
+            var border = FindBorder(input ? InputBubbleOf(scene) : AddBubble(scene, true));
+            border.rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, 300f);
+            border.rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, 100f);
+            using var mesh = new VertexHelper();
+            border.GetType().GetMethod("OnPopulateMesh", InstanceMembers, null,
+                new[] { typeof(VertexHelper) }, null).Invoke(border, new object[] { mesh });
+            var vertices = new System.Collections.Generic.List<UIVertex>();
+            mesh.GetUIVertexStream(vertices);
+            Assert.That(vertices.Count, Is.GreaterThan(0));
+            for (int i = 0; i < vertices.Count; i += 3)
+            {
+                var bounds = new Bounds(vertices[i].position, Vector3.zero);
+                bounds.Encapsulate(vertices[i + 1].position);
+                bounds.Encapsulate(vertices[i + 2].position);
+                Assert.That(bounds.Contains(border.rectTransform.rect.center), Is.False);
+            }
+        }
+
+        [Test]
+        public void InputCaret_CanBeMissingWhilePanelOpens()
+        {
+            var scene = Arrange();
+            Initialize(scene);
+            scene.Menu.SetActive(false);
+            Assert.DoesNotThrow(() => InvokeOn(InputBubbleOf(scene).Bubble, "FixCaretSorting"));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void BackgroundAndBorder_HaveMatchingStraightChamfers(bool input)
+        {
+            var scene = Arrange();
+            Initialize(scene);
+            var bubble = input ? InputBubbleOf(scene) : AddBubble(scene, false);
+            var background = BackgroundImage(bubble);
+            var border = FindBorder(bubble);
+            background.rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, 300f);
+            background.rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, 100f);
+            border.rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, 304f);
+            border.rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, 104f);
+            using var fill = new VertexHelper();
+            using var frame = new VertexHelper();
+            foreach (var image in new[] { background, border })
+                image.GetType().GetMethod("OnPopulateMesh", InstanceMembers, null,
+                    new[] { typeof(VertexHelper) }, null).Invoke(image, new object[] { image == border ? frame : fill });
+            Assert.That(fill.currentVertCount, Is.EqualTo(8));
+            Assert.That(frame.currentVertCount, Is.EqualTo(16));
+            var vertex = UIVertex.simpleVert;
+            for (int i = 0; i < 8; i++)
+            {
+                fill.PopulateUIVertex(ref vertex, i);
+                Vector2 point = vertex.position;
+                var delta = background.rectTransform.rect.size / 2f - new Vector2(Mathf.Abs(point.x), Mathf.Abs(point.y));
+                Assert.That(delta.x + delta.y, Is.EqualTo(16f).Within(0.001f));
+                Assert.That(Mathf.Min(delta.x, delta.y), Is.Zero.Within(0.001f));
+                frame.PopulateUIVertex(ref vertex, 2 * i + 1);
+                Assert.That(Vector2.Distance(point, vertex.position), Is.LessThan(0.001f));
+            }
+        }
+
         // ---- 枠線の形 ----
 
         /// <summary>
