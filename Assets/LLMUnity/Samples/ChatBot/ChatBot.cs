@@ -37,9 +37,15 @@ namespace LLMUnitySamples
         public Color borderColor = new Color32(201, 210, 230, 255);
         public float borderWidth = 2f;
 
-        // VRMate: the corner radius of the chat bubbles and the input field, smaller than the sprite's own 30 so they look
-        // closer to squares. Zero or below keeps the sprite's corners. Separate from cornerRadius, which only picks the sprite.
+        [Header("Message Background")]
+        [Tooltip("Background transparency (%) for messages and the input field. Text and borders are unchanged.")]
+        [MessageTransparency]
+        public float messageTransparency;
+        public sealed class MessageTransparencyAttribute : PropertyAttribute { }
+        private float appliedTransparency = -1f;
+
         [Header("Bubble Corners")]
+        [InspectorName("Corner Cut"), Tooltip("Length cut from each side of a message or input corner at 45 degrees.")]
         public float bubbleCornerRadius = 16f;
 
         // VRMate: the tags under a reply for the tools it called. Kept fixed rather than following the theme's hue.
@@ -170,6 +176,7 @@ namespace LLMUnitySamples
             Transform inputParent = inputContainer != null ? inputContainer : chatContainer;
 
             inputBubble = new InputBubble(inputParent, playerUI, "InputBubble", "Loading...", 4);
+            ApplyTransparency(inputBubble);
             inputBubble.AddSubmitListener(onInputFieldSubmit);
             inputBubble.AddValueChangedListener(onValueChanged);
             inputBubble.setInteractable(false);
@@ -407,9 +414,29 @@ namespace LLMUnitySamples
             }
         }
 
+#if UNITY_EDITOR
+        public void PreviewMessages()
+        {
+            Initialize();
+            new MenuPanel(this).Open();
+            if (chatBubbles.Count != 0) return;
+            AddBubble("こんにちは！ 背景の濃さはどう？", true);
+            AddBubble("スライダーを動かしてみてね。", false);
+        }
+#endif
+
+        private void ApplyTransparency(Bubble bubble)
+        {
+            var color = bubble.bubbleUI.bubbleColor;
+            color.a *= 1f - Mathf.Clamp01(messageTransparency / 100f);
+            bubble.GetOuterRectTransform().GetComponent<Image>().color = color;
+        }
+
         Bubble AddBubble(string message, bool isPlayerMessage)
         {
-            Bubble bubble = new Bubble(chatContainer, isPlayerMessage ? playerUI : aiUI, isPlayerMessage ? "PlayerBubble" : "AIBubble", message);
+            var ui = isPlayerMessage ? playerUI : aiUI;
+            Bubble bubble = new Bubble(chatContainer, ui, isPlayerMessage ? "PlayerBubble" : "AIBubble", message);
+            ApplyTransparency(bubble);
             chatBubbles.Add(bubble);
             bubble.OnResize(MarkLayoutDirty);
 
@@ -706,6 +733,12 @@ namespace LLMUnitySamples
             // backgrounds would hide the text. Checked every frame, before the layout return, because bubbles can be added
             // while the panel is closed again and the first frame after opening need not change the layout.
             EnsureBubbleSorting();
+            if (appliedTransparency != messageTransparency)
+            {
+                if (inputBubble != null) ApplyTransparency(inputBubble);
+                foreach (var bubble in chatBubbles) ApplyTransparency(bubble);
+                appliedTransparency = messageTransparency;
+            }
 
             if (!layoutDirty) return;
             layoutDirty = false;
