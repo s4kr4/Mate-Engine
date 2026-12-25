@@ -31,6 +31,113 @@ namespace VRMate.Tests
 
         private readonly List<GameObject> _created = new List<GameObject>();
 
+        [Test]
+        public void InputPreviewsHalfOfFourthLineAndScrollsWithoutChangingTheDraft()
+        {
+            var scene = Arrange();
+            Initialize(scene);
+            scene.Menu.SetActive(true);
+            var field = scene.Menu.GetComponentInChildren<UnityEngine.UI.InputField>();
+            const string draft = "one\ntwo\nthree\nfour\nfive\nsix";
+            field.text = draft;
+            field.MoveTextStart(false);
+            field.ForceLabelUpdate();
+            Assert.That(field.textComponent.text, Is.EqualTo("one\ntwo\nthree"));
+            var refresh = field.GetType().GetMethod("RefreshPreview", InstanceMembers);
+            refresh.Invoke(field, null);
+            var mask = field.textComponent.GetComponentInChildren<UnityEngine.UI.RectMask2D>();
+            var preview = mask.GetComponentInChildren<UnityEngine.UI.Text>();
+            Assert.That(preview.text, Is.EqualTo("four"));
+            Assert.That(mask.rectTransform.rect.height, Is.EqualTo(preview.rectTransform.rect.height / 2).Within(0.1f));
+            Assert.That(field.textComponent.rectTransform.rect.height, Is.EqualTo(preview.rectTransform.rect.height * 3.5f).Within(1f));
+            var scroll = field.GetType().GetMethod("ScrollLines", InstanceMembers);
+            Assert.That(scroll, Is.Not.Null);
+            scroll.Invoke(field, new object[] { 10 });
+            Assert.That(field.textComponent.text, Does.EndWith("six"));
+            Assert.That(field.textComponent.text, Does.Not.Contain("one"));
+            refresh.Invoke(field, null);
+            Assert.That(preview.text, Is.EqualTo("three"));
+            Assert.That(mask.rectTransform.anchorMin.y, Is.EqualTo(1));
+            Assert.That(field.textComponent.alignment, Is.EqualTo(TextAnchor.LowerLeft));
+            Assert.That(field.caretPosition, Is.Zero);
+            Assert.That(field.text, Is.EqualTo(draft));
+            scroll.Invoke(field, new object[] { -10 });
+            Assert.That(field.textComponent.text, Does.StartWith("one"));
+            refresh.Invoke(field, null);
+            Assert.That(preview.text, Is.EqualTo("four"));
+            Assert.That(field.textComponent.alignment, Is.EqualTo(TextAnchor.UpperLeft));
+
+            field.text = new string('W', 400) + "END";
+            field.MoveTextStart(false);
+            Assert.That(field.textComponent.text, Does.Not.Contain("END"));
+            scroll.Invoke(field, new object[] { 100 });
+            Assert.That(field.textComponent.text, Does.EndWith("END"));
+            field.ForceLabelUpdate();
+            Assert.That(field.textComponent.text, Does.Not.Contain("END"));
+        }
+
+        [Test]
+        public void ChatTextReceivesPointerDrags()
+        {
+            var scene = Arrange();
+            Initialize(scene);
+            Open(scene);
+            var field = scene.Menu.GetComponentInChildren<UnityEngine.UI.InputField>();
+            Assert.That(field.GetComponent<UnityEngine.UI.Graphic>().raycastTarget, Is.True);
+            Assert.That(field.GetComponentInParent<UnityEngine.UI.GraphicRaycaster>(), Is.Not.Null);
+            // Batch EditMode does not assign Graphic.depth. Check the graphic hit filter and event routing separately.
+            field.text = "draft";
+            var label = field.textComponent;
+            Assert.That(label.Raycast(label.rectTransform.TransformPoint(label.rectTransform.rect.center), null), Is.True);
+            Assert.That(UnityEngine.EventSystems.ExecuteEvents.GetEventHandler<UnityEngine.EventSystems.IDragHandler>(label.gameObject), Is.EqualTo(field.gameObject));
+            field.MoveTextStart(false);
+            Canvas.ForceUpdateCanvases();
+            var draftDrag = new UnityEngine.EventSystems.PointerEventData(null);
+            var bounds = label.rectTransform.rect;
+            draftDrag.position = label.rectTransform.TransformPoint(new Vector3(bounds.xMin + 120, bounds.yMax - 5));
+            field.OnBeginDrag(draftDrag);
+            field.OnDrag(draftDrag);
+            field.OnEndDrag(draftDrag);
+            Assert.That(field.selectionAnchorPosition, Is.Zero);
+            Assert.That(field.selectionFocusPosition, Is.EqualTo(field.text.Length));
+            foreach (bool player in new[] { true, false })
+            {
+                var bubble = Invoke(scene.ChatBot, "AddBubble", "abcdef", player);
+                var rect = (RectTransform)bubble.GetType().GetMethod("GetRectTransform", InstanceMembers).Invoke(bubble, null);
+                Canvas.ForceUpdateCanvases();
+                Assert.That(rect.GetComponent<UnityEngine.UI.GraphicRaycaster>(), Is.Not.Null);
+                var drag = rect.GetComponentInChildren<UnityEngine.EventSystems.IDragHandler>();
+                Assert.That(drag, Is.Not.Null);
+                var selection = (Component)drag;
+                var pointer = new UnityEngine.EventSystems.PointerEventData(null);
+                rect.position = new Vector3(Screen.width / 2f - rect.rect.xMin, Screen.height / 2f - rect.rect.yMax);
+                pointer.position = rect.TransformPoint(new Vector3(rect.rect.xMin, rect.rect.yMax - 5));
+                pointer.position += Vector2.right;
+                Assert.That(rect.GetComponent<UnityEngine.UI.Text>().Raycast(pointer.position, null), Is.True);
+                Assert.That(UnityEngine.EventSystems.ExecuteEvents.GetEventHandler<UnityEngine.EventSystems.IDragHandler>(rect.gameObject), Is.EqualTo(selection.gameObject));
+                ((UnityEngine.EventSystems.IPointerDownHandler)drag).OnPointerDown(pointer);
+                pointer.position += Vector2.right * 200;
+                drag.OnDrag(pointer);
+                Assert.That(selection.GetType().GetProperty("SelectedText").GetValue(selection), Is.EqualTo("abcdef"));
+                Canvas.ForceUpdateCanvases();
+                var overlay = rect.Find("Selection");
+                var first = rect.GetComponent<UnityEngine.UI.Text>().cachedTextGenerator.characters[0].cursorPos;
+                Assert.That(Vector3.Distance(overlay.TransformPoint(first), rect.TransformPoint(first)), Is.LessThan(0.01f));
+            }
+        }
+
+        [Test]
+        public void HistoryReservesSpaceForLastBubbleFrame()
+        {
+            var scene = Arrange();
+            var history = (Transform)scene.ChatBot.GetType().GetField("chatContainer", InstanceMembers).GetValue(scene.ChatBot);
+            var group = history.gameObject.AddComponent<UnityEngine.UI.VerticalLayoutGroup>();
+            SetField(scene.ChatBot, "textPadding", 24f);
+            SetField(scene.ChatBot, "borderWidth", 2f);
+            Initialize(scene);
+            Assert.That(group.padding.bottom, Is.GreaterThanOrEqualTo(26));
+        }
+
         [TearDown]
         public void DestroyCreatedObjects()
         {

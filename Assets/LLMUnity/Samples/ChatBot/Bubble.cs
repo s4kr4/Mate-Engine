@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.UI;
+using UnityEngine.EventSystems;
 using System;
 using System.Collections.Generic;
 using LLMUnity;
@@ -170,10 +171,22 @@ namespace LLMUnitySamples
         {
             bubbleUI = ui;
             bubbleObject = CreateTextObject(parent, name, message, bubbleUI.bubbleWidth == -1, bubbleUI.bubbleHeight == -1);
+            bubbleObject.AddComponent<GraphicRaycaster>();
             imageObject = CreateImageObject(bubbleObject.transform, "Image");
             SetBubblePosition(bubbleObject.GetComponent<RectTransform>(), imageObject.GetComponent<RectTransform>(), bubbleUI);
             if (bubbleUI.borderWidth > 0) borderObject = CreateBorderObject(bubbleObject.transform, bubbleUI);
             SetSortingOrder(bubbleObject, imageObject);
+        }
+
+        public void EnableSelection()
+        {
+            var highlight = new GameObject("Selection", typeof(RectTransform), typeof(MessageHighlight)).GetComponent<MessageHighlight>();
+            highlight.transform.SetParent(bubbleObject.transform, false);
+            SyncParentRectTransform(highlight.rectTransform);
+            // TextGenerator returns coordinates relative to the label's pivot.
+            highlight.rectTransform.pivot = GetRectTransform().pivot;
+            highlight.raycastTarget = false;
+            bubbleObject.AddComponent<MessageSelection>().Attach(highlight);
         }
 
         // VRMate: Unity does not apply overrideSorting written to a Canvas in an inactive hierarchy, so a bubble made while
@@ -485,24 +498,289 @@ namespace LLMUnitySamples
         }
     }
 
+    // Draw selection over the existing label. A second InputField would truncate streaming
+    // replies and compete with the draft for keyboard focus.
+    sealed class MessageHighlight : MaskableGraphic
+    {
+        public MessageSelection owner;
+        protected override void OnPopulateMesh(VertexHelper vh)
+        {
+            vh.Clear();
+            if (owner != null) owner.Draw(vh, color);
+        }
+    }
+
+    sealed class MessageSelection : MonoBehaviour, IPointerDownHandler, IDragHandler,
+        ISelectHandler, IDeselectHandler, IUpdateSelectedHandler
+    {
+        Text label;
+        int anchor, focus;
+        int Start => Mathf.Min(anchor, focus, label.text.Length);
+        int End => Mathf.Min(Mathf.Max(anchor, focus), label.text.Length);
+        public string SelectedText => label.text.Substring(Start, End - Start);
+
+        MessageHighlight highlight;
+        public void Attach(MessageHighlight overlay)
+        {
+            label = GetComponent<Text>();
+            highlight = overlay;
+            highlight.owner = this;
+            highlight.color = new Color(0.3f, 0.65f, 1f, 0.45f);
+            label.RegisterDirtyVerticesCallback(highlight.SetVerticesDirty);
+        }
+
+        public void OnPointerDown(PointerEventData e)
+        {
+            if (e.button != PointerEventData.InputButton.Left) return;
+            if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(gameObject, e);
+            anchor = focus = Hit(e);
+            highlight.SetVerticesDirty();
+        }
+
+        public void OnDrag(PointerEventData e)
+        {
+            if (e.button != PointerEventData.InputButton.Left) return;
+            focus = Hit(e);
+            highlight.SetVerticesDirty();
+        }
+
+        public void OnSelect(BaseEventData e) { }
+
+        public void OnDeselect(BaseEventData e)
+        {
+            anchor = focus = 0;
+            highlight.SetVerticesDirty();
+        }
+
+        public void OnUpdateSelected(BaseEventData e)
+        {
+            if (Input.GetKeyDown(KeyCode.C) && (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl))
+                && Start != End) GUIUtility.systemCopyBuffer = SelectedText;
+        }
+
+        int Hit(PointerEventData e)
+        {
+            RectTransformUtility.ScreenPointToLocalPointInRectangle(label.rectTransform, e.position, e.pressEventCamera, out var point);
+            point *= label.pixelsPerUnit;
+            var gen = label.cachedTextGenerator;
+            var lines = gen.lines;
+            var chars = gen.characters;
+            if (lines.Count == 0) return 0;
+            int row = 0;
+            while (row + 1 < lines.Count && point.y <= lines[row + 1].topY) row++;
+            int end = row + 1 < lines.Count ? lines[row + 1].startCharIdx : label.text.Length;
+            for (int i = lines[row].startCharIdx; i < end && i < chars.Count; i++)
+                if (label.text[i] == '\n' || point.x < chars[i].cursorPos.x + chars[i].charWidth / 2) return i;
+            return end;
+        }
+
+        public void Draw(VertexHelper vh, Color32 color)
+        {
+            if (label == null || anchor == focus) return;
+            var gen = label.cachedTextGenerator;
+            var chars = gen.characters;
+            float scale = label.pixelsPerUnit;
+            var lines = gen.lines;
+            for (int row = 0; row < lines.Count; row++)
+            {
+                int a = Mathf.Max(Start, lines[row].startCharIdx);
+                int b = Mathf.Min(End, chars.Count);
+                if (row + 1 < lines.Count) b = Mathf.Min(b, lines[row + 1].startCharIdx);
+                if (a >= b) continue;
+                float x = chars[a].cursorPos.x / scale;
+                float right = (chars[b - 1].cursorPos.x + chars[b - 1].charWidth) / scale;
+                float y = lines[row].topY / scale;
+                float bottom = y - lines[row].height / scale;
+                int index = vh.currentVertCount;
+                vh.AddVert(new Vector3(x, bottom), color, Vector2.zero);
+                vh.AddVert(new Vector3(x, y), color, Vector2.zero);
+                vh.AddVert(new Vector3(right, y), color, Vector2.zero);
+                vh.AddVert(new Vector3(right, bottom), color, Vector2.zero);
+                vh.AddTriangle(index, index + 1, index + 2);
+                vh.AddTriangle(index, index + 2, index + 3);
+            }
+        }
+    }
+    sealed class ChatInputField : InputField
+    {
+        Text preview;
+        string lastDraft;
+        int lastStart = -1;
+
+        public void CreatePreview(float lineHeight)
+        {
+            var mask = new GameObject("Next line", typeof(RectTransform), typeof(RectMask2D)).GetComponent<RectTransform>();
+            mask.SetParent(textComponent.transform, false);
+            mask.anchorMin = Vector2.zero;
+            mask.anchorMax = Vector2.right;
+            mask.pivot = Vector2.zero;
+            mask.sizeDelta = Vector2.up * (lineHeight / 2f);
+            preview = new GameObject("Preview", typeof(Text)).GetComponent<Text>();
+            preview.rectTransform.SetParent(mask, false);
+            preview.rectTransform.anchorMin = Vector2.up;
+            preview.rectTransform.anchorMax = Vector2.one;
+            preview.rectTransform.pivot = Vector2.up;
+            preview.rectTransform.sizeDelta = Vector2.up * lineHeight;
+            preview.font = textComponent.font;
+            preview.fontSize = textComponent.fontSize;
+            preview.color = textComponent.color;
+            preview.supportRichText = false;
+            preview.raycastTarget = false;
+            preview.verticalOverflow = VerticalWrapMode.Overflow;
+        }
+
+        int pointerAnchor = -1;
+
+        public override void OnPointerDown(PointerEventData e)
+        {
+            // Unity selects everything on first focus. Preserve the click after copying a reply.
+            if (!isFocused && IsInteractable() && e.button == PointerEventData.InputButton.Left &&
+                RectTransformUtility.ScreenPointToLocalPointInRectangle(textComponent.rectTransform,
+                    e.position, e.pressEventCamera, out var local))
+                pointerAnchor = m_DrawStart + GetCharacterIndexFromPosition(local);
+            base.OnPointerDown(e);
+        }
+
+        protected override void LateUpdate()
+        {
+            base.LateUpdate();
+            if (pointerAnchor >= 0)
+            {
+                if (isFocused)
+                {
+                    caretPosition = pointerAnchor;
+                    UpdateLabel();
+                }
+                pointerAnchor = -1;
+            }
+            RefreshPreview();
+        }
+
+        // Keep the clipped line separate so Unity always scrolls the caret into a fully visible row.
+        void RefreshPreview()
+        {
+            if (preview == null) return;
+            if (!string.IsNullOrEmpty(Input.compositionString))
+            {
+                preview.text = "";
+                lastStart = -1;
+                return;
+            }
+            if (lastDraft == text && lastStart == m_DrawStart) return;
+            lastDraft = text;
+            lastStart = m_DrawStart;
+            var lines = cachedInputTextGenerator.lines;
+            int first = FirstLine(lines);
+            bool above = first > 0 && first + FullRows >= lines.Count;
+            var mask = (RectTransform)preview.rectTransform.parent;
+            mask.anchorMin = new Vector2(0, above ? 1 : 0);
+            mask.anchorMax = new Vector2(1, above ? 1 : 0);
+            mask.pivot = mask.anchorMin;
+            preview.rectTransform.anchorMin = new Vector2(0, above ? 0 : 1);
+            preview.rectTransform.anchorMax = new Vector2(1, above ? 0 : 1);
+            preview.rectTransform.pivot = preview.rectTransform.anchorMin;
+            // Alignment changes must not cause InputField to snap back to the caret.
+            textComponent.UnregisterDirtyVerticesCallback(UpdateLabel);
+            textComponent.alignment = above ? TextAnchor.LowerLeft : TextAnchor.UpperLeft;
+            textComponent.RegisterDirtyVerticesCallback(UpdateLabel);
+            int next = above ? first - 1 : first + FullRows;
+            if (text.Length == 0 || next >= lines.Count)
+            {
+                preview.text = "";
+                return;
+            }
+            int start = lines[next].startCharIdx;
+            int end = next + 1 < lines.Count ? lines[next + 1].startCharIdx : text.Length;
+            preview.text = text.Substring(start, end - start).TrimEnd('\r', '\n');
+        }
+
+        public const int FullRows = 3;
+
+        int FirstLine(IList<UILineInfo> lines)
+        {
+            int first = 0;
+            while (first + 1 < lines.Count && lines[first + 1].startCharIdx <= m_DrawStart) first++;
+            return first;
+        }
+        protected override void OnEnable()
+        {
+            // Assigning textComponent while the panel is closed already registered this callback.
+            if (textComponent != null) textComponent.UnregisterDirtyVerticesCallback(UpdateLabel);
+            base.OnEnable();
+        }
+
+        public void ScrollLines(int delta)
+        {
+            if (delta == 0 || string.IsNullOrEmpty(text) || !string.IsNullOrEmpty(Input.compositionString)) return;
+            var lines = cachedInputTextGenerator.lines;
+            if (lines.Count == 0) return;
+
+            // Use Unity's wrapped line starts, including empty lines, without moving the selection.
+            int first = Mathf.Clamp(FirstLine(lines) + delta, 0, Mathf.Max(0, lines.Count - FullRows));
+            int after = first + FullRows;
+            m_DrawStart = lines[first].startCharIdx;
+            m_DrawEnd = after < lines.Count ? lines[after].startCharIdx : text.Length;
+            if (after < lines.Count && m_DrawEnd > m_DrawStart && text[m_DrawEnd - 1] == '\n') m_DrawEnd--;
+            // Updating the label normally snaps back to the caret. Resume that on the next edit.
+            textComponent.UnregisterDirtyVerticesCallback(UpdateLabel);
+            try
+            {
+                textComponent.text = text.Substring(m_DrawStart, m_DrawEnd - m_DrawStart);
+            }
+            finally
+            {
+                textComponent.RegisterDirtyVerticesCallback(UpdateLabel);
+            }
+        }
+
+        public override void Rebuild(CanvasUpdate update)
+        {
+            // Unity otherwise draws an offscreen caret at the nearest visible character.
+            bool visible = m_CaretVisible;
+            if (caretPosition < m_DrawStart || caretPosition > m_DrawEnd) m_CaretVisible = false;
+            base.Rebuild(update);
+            m_CaretVisible = visible;
+        }
+    }
+
     class InputBubble : Bubble
     {
-        protected GameObject inputFieldObject;
+        Canvas caretCanvas;
         protected InputField inputField;
         protected GameObject placeholderObject;
 
         // VRMate: the input field's background is drawn at the text's order; the rewrite below and EnsureSortingOrder read this.
         protected override int ImageSortingOrder => 2;
 
-        public InputBubble(Transform parent, BubbleUI ui, string name, string message, int lineHeight = 4) :
-            base(parent, ui, name, emptyLines(message, lineHeight))
+        public InputBubble(Transform parent, BubbleUI ui, string name, string message) :
+            base(parent, ui, name, message)
         {
-            Text textObjext = bubbleObject.GetComponent<Text>();
+            Text inputText = bubbleObject.GetComponent<Text>();
             RectTransform bubbleRectTransform = bubbleObject.GetComponent<RectTransform>();
             bubbleObject.GetComponent<ContentSizeFitter>().enabled = false;
-            placeholderObject = CreatePlaceholderObject(bubbleObject.transform, bubbleRectTransform, textObjext.text);
-            inputFieldObject = CreateInputFieldObject(bubbleObject.transform, textObjext, placeholderObject.GetComponent<Text>());
-            inputField = inputFieldObject.GetComponent<InputField>();
+            // The panel may still be inactive, so the fitter has not had a layout pass.
+            inputText.supportRichText = false;
+            inputText.text = "M";
+            float lineHeight = inputText.preferredHeight;
+            float height = (ChatInputField.FullRows + 0.5f) * lineHeight;
+            bubbleRectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, height);
+            // The history viewport starts 150 units above the panel bottom.
+            float padding = Mathf.Clamp((150f - ui.bubbleOffset - height - lineHeight / 2f - ui.borderWidth) / 2f, 0f, ui.textPadding);
+            float inset = ui.textPadding - padding;
+            bubbleRectTransform.anchoredPosition -= Vector2.up * inset;
+            imageObject.GetComponent<RectTransform>().sizeDelta -= Vector2.up * (2 * inset);
+            if (borderObject != null) borderObject.GetComponent<RectTransform>().sizeDelta -= Vector2.up * (2 * inset);
+            inputText.text = message;
+            placeholderObject = CreatePlaceholderObject(bubbleObject.transform, bubbleRectTransform, inputText.text);
+            var field = bubbleObject.AddComponent<ChatInputField>();
+            inputField = field;
+            field.transition = Selectable.Transition.None;
+            field.textComponent = inputText;
+            field.placeholder = placeholderObject.GetComponent<Text>();
+            field.lineType = InputField.LineType.MultiLineSubmit;
+            field.shouldHideMobileInput = false;
+            field.shouldActivateOnSelect = true;
+            field.CreatePreview(lineHeight);
 
             // <<< Hier Orders fixen NUR für InputBubble >>>
             Canvas textCanvas = bubbleObject.GetComponent<Canvas>();
@@ -519,12 +797,15 @@ namespace LLMUnitySamples
         }
 
 
-        static string emptyLines(string message, int lineHeight)
+        public void ScrollUnderPointer()
         {
-            string messageLines = message;
-            for (int i = 0; i < lineHeight - 1; i++)
-                messageLines += "\n";
-            return messageLines;
+            float wheel = Input.mouseScrollDelta.y;
+            if (wheel == 0 || !inputField.isActiveAndEnabled) return;
+            var rect = imageObject.GetComponent<RectTransform>();
+            var canvas = imageObject.GetComponent<Canvas>().rootCanvas;
+            var camera = canvas.renderMode == RenderMode.ScreenSpaceOverlay ? null : canvas.worldCamera;
+            if (RectTransformUtility.RectangleContainsScreenPoint(rect, Input.mousePosition, camera))
+                ((ChatInputField)inputField).ScrollLines(wheel > 0 ? -1 : 1);
         }
 
         GameObject CreatePlaceholderObject(Transform parent, RectTransform textRectTransform, string message)
@@ -539,35 +820,15 @@ namespace LLMUnitySamples
             return placeholderObject;
         }
 
-        GameObject CreateInputFieldObject(Transform parent, Text textObject, Text placeholderTextObject)
-        {
-            GameObject inputFieldObject = new GameObject("InputField", typeof(RectTransform), typeof(InputField), typeof(Canvas));
-            inputFieldObject.transform.SetParent(parent);
-            inputField = inputFieldObject.GetComponent<InputField>();
-            inputField.textComponent = textObject;
-            inputField.placeholder = placeholderTextObject;
-            inputField.interactable = true;
-            inputField.lineType = InputField.LineType.MultiLineSubmit;
-            inputField.shouldHideMobileInput = false;
-            inputField.shouldActivateOnSelect = true;
-            RectTransform inputFieldRect = inputFieldObject.GetComponent<RectTransform>();
-            inputFieldRect.localScale = Vector3.one;
-            SyncParentRectTransform(inputFieldRect);
-            return inputFieldObject;
-        }
-
         public void FixCaretSorting()
         {
-            GameObject caret = GameObject.Find($"{inputField.name} Input Caret");
-            // Unity may create the caret after activation, during the next canvas rebuild.
+            if (caretCanvas != null && caretCanvas.overrideSorting) return;
+            var caret = bubbleObject.transform.parent.Find($"{inputField.name} Input Caret");
             if (caret == null) return;
-            Canvas bubbleCanvas = caret.GetComponent<Canvas>();
-            if (bubbleCanvas == null)
-            {
-                bubbleCanvas = caret.AddComponent<Canvas>();
-                bubbleCanvas.overrideSorting = true;
-                bubbleCanvas.sortingOrder = 3;
-            }
+            caretCanvas = caret.GetComponent<Canvas>();
+            if (caretCanvas == null) caretCanvas = caret.gameObject.AddComponent<Canvas>();
+            caretCanvas.overrideSorting = true;
+            caretCanvas.sortingOrder = 3;
         }
 
         public void AddSubmitListener(UnityEngine.Events.UnityAction<string> onInputFieldSubmit)

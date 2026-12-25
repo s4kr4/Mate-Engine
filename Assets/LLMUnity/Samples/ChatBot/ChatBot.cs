@@ -173,13 +173,22 @@ namespace LLMUnitySamples
                 cornerRadius = bubbleCornerRadius
             };
 
+            // The layout group measures the label. Its background and frame extend below it.
+            var history = chatContainer.GetComponent<VerticalLayoutGroup>();
+            if (history != null)
+            {
+                var padding = history.padding;
+                int frame = Mathf.CeilToInt(textPadding + borderWidth);
+                if (padding.bottom < frame)
+                    history.padding = new RectOffset(padding.left, padding.right, padding.top, frame);
+            }
+
             Transform inputParent = inputContainer != null ? inputContainer : chatContainer;
 
-            inputBubble = new InputBubble(inputParent, playerUI, "InputBubble", "Loading...", 4);
+            inputBubble = new InputBubble(inputParent, playerUI, "InputBubble", "Loading...");
             ApplyTransparency(inputBubble);
             inputBubble.AddSubmitListener(onInputFieldSubmit);
             inputBubble.AddValueChangedListener(onValueChanged);
-            inputBubble.setInteractable(false);
 
             FindAvatarSmart();
 
@@ -437,6 +446,7 @@ namespace LLMUnitySamples
             var ui = isPlayerMessage ? playerUI : aiUI;
             Bubble bubble = new Bubble(chatContainer, ui, isPlayerMessage ? "PlayerBubble" : "AIBubble", message);
             ApplyTransparency(bubble);
+            bubble.EnableSelection();
             chatBubbles.Add(bubble);
             bubble.OnResize(MarkLayoutDirty);
 
@@ -681,10 +691,12 @@ namespace LLMUnitySamples
             // the input field cannot be focused again, as its caret is in the now inactive menu and cannot be found.
             if (closeKey.OnFrame(Input.GetKeyDown(KeyCode.Escape), Input.compositionString)) return;
 
-            if (!inputBubble.inputFocused() && warmUpDone)
+            inputBubble.ScrollUnderPointer();
+            var events = UnityEngine.EventSystems.EventSystem.current;
+            var selected = events != null ? events.currentSelectedGameObject : null;
+            if (!inputBubble.inputFocused() && warmUpDone && (selected == null || !selected.GetComponent<MessageSelection>()))
             {
                 inputBubble.ActivateInputField();
-                StartCoroutine(BlockInteraction());
             }
 
             if (enableOffscreenTrim && lastBubbleOutsideFOV != -1)
@@ -753,7 +765,11 @@ namespace LLMUnitySamples
         // VRMate: an index loop, as this runs every frame for up to maxMessages bubbles.
         void EnsureBubbleSorting()
         {
-            if (inputBubble != null) inputBubble.EnsureSortingOrder();
+            if (inputBubble != null)
+            {
+                inputBubble.EnsureSortingOrder();
+                inputBubble.FixCaretSorting();
+            }
             for (int i = 0; i < chatBubbles.Count; i++)
             {
                 chatBubbles[i].EnsureSortingOrder();
