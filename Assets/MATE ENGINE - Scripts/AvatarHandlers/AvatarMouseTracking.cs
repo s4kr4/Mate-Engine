@@ -58,6 +58,7 @@ public class AvatarMouseTracking : MonoBehaviour
 
     Vrm10Instance vrm10;
     readonly VRMate.EyeGaze eyeGaze = new VRMate.EyeGaze();
+    Vector4 motionGaze;
     int currStateHash, nextStateHash;
 
     void Start()
@@ -134,7 +135,10 @@ public class AvatarMouseTracking : MonoBehaviour
     void LateUpdate()
     {
         bool tracks = enableMouseTracking || TargetScreenPoint.HasValue || FixedGaze.HasValue;
-        if (!tracks || !mainCam || !animator) { wasTracking = false; StepVrmEye(false, 0f, 0f); return; }
+        motionGaze = vrm10 && animator
+            ? VRMate.MotionGaze.Current(animator, FixedGaze.HasValue, TargetScreenPoint.HasValue)
+            : Vector4.zero;
+        if ((!tracks && motionGaze.z <= 0f) || !mainCam || !animator) { wasTracking = false; StepVrmEye(false, 0f, 0f); return; }
         if (!wasTracking && !enableMouseTracking)
         {
             // Resuming for a target with the setting off: while stopped, the drivers kept the turn they last
@@ -144,15 +148,15 @@ public class AvatarMouseTracking : MonoBehaviour
             if (spineDriver) spineDriver.localRotation = Quaternion.identity;
             spineTrackingWeight = 0f;
         }
-        wasTracking = true;
+        wasTracking = tracks;
         var info = animator.GetCurrentAnimatorStateInfo(0);
         var next = animator.GetNextAnimatorStateInfo(0);
         bool trans = animator.IsInTransition(0);
         if (trans) nextStateHash = next.shortNameHash;
         else { currStateHash = info.shortNameHash; nextStateHash = 0; }
 
-        if (IsAllowed("Head")) DoHead();
-        DoSpine();
+        if (tracks && IsAllowed("Head")) DoHead();
+        if (tracks) DoSpine();
         if (IsAllowed("Eye")) DoEye();
         else StepVrmEye(false, 0f, 0f);
     }
@@ -186,6 +190,7 @@ public class AvatarMouseTracking : MonoBehaviour
             float yaw = Mathf.Clamp(Mathf.Atan2(localDir.x, localDir.z) * Mathf.Rad2Deg, -headYawLimit, headYawLimit);
             float pitch = Mathf.Clamp(Mathf.Asin(localDir.y) * Mathf.Rad2Deg, -headPitchLimit, headPitchLimit);
             goal = Quaternion.Euler(-pitch, yaw, 0);
+            goal = Quaternion.Slerp(goal, Quaternion.identity, motionGaze.w);
         }
         headDriver.localRotation = Quaternion.Slerp(headDriver.localRotation, goal, Time.deltaTime * headSmoothness);
         var baseRot = headBone.localRotation;
@@ -197,7 +202,7 @@ public class AvatarMouseTracking : MonoBehaviour
     {
         if (!spineBone || !spineDriver) return;
         // A fixed gaze fades the spine out the same way a state without permission does.
-        float targetW = IsAllowed("Spine") && !FixedGaze.HasValue ? 1f : 0f;
+        float targetW = IsAllowed("Spine") && !FixedGaze.HasValue ? 1f - motionGaze.w : 0f;
         spineTrackingWeight = Mathf.MoveTowards(spineTrackingWeight, targetW, Time.deltaTime * spineFadeSpeed);
         float normY = Mathf.Clamp01(TrackedScreenPoint().x / Screen.width);
         float targetY = Mathf.Lerp(spineMinRotation, spineMaxRotation, normY);
@@ -226,8 +231,13 @@ public class AvatarMouseTracking : MonoBehaviour
             {
                 // A fixed gaze is already in those angles: SetYawPitchManually takes them as seen from the look-at
                 // origin, a child of the head.
-                var (yaw, pitch) = gaze.HasValue ? (gaze.Value.x, gaze.Value.y) : vrm10.Runtime.LookAt.CalculateYawPitchFromLookAtPosition(world);
-                StepVrmEye(true, yaw, pitch);
+                var (yaw, pitch) = gaze.HasValue ? (gaze.Value.x, gaze.Value.y)
+                    : enableMouseTracking || TargetScreenPoint.HasValue
+                        ? vrm10.Runtime.LookAt.CalculateYawPitchFromLookAtPosition(world)
+                        : (0f, 0f);
+                // Smooth only once, after blending the clip with the live cursor.
+                float remaining = 1f - motionGaze.z;
+                StepVrmEye(true, yaw * remaining + motionGaze.x, pitch * remaining + motionGaze.y);
             }
             return;
         }

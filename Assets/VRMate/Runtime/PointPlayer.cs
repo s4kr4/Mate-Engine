@@ -10,7 +10,7 @@ namespace VRMate
     /// picks) while the avatar is idle. The arm's pose is never computed: VRMate/Point/left.vrma and
     /// right.vrma each sweep one arm from low to high, and the pose at the time whose arm angle matches the
     /// target's is copied onto that arm's shoulder, arm, hand and fingers only, blended by PointAim's weight.
-    /// So every pose shown is one of the clip's frames (blended with the idle's), wherever the target is.
+    /// The head and torso follow the arm while its world rotation stays fixed.
     /// Each clip is read once, when the avatar is first found or pointing is first asked for; an arm without
     /// a loadable clip, or whose angle does not keep growing over the clip, does not point. In the editor a
     /// window cannot be pointed at (LookTarget finds no window there); the cursor can.
@@ -114,6 +114,45 @@ namespace VRMate
             folder = Path.Combine(Application.persistentDataPath, "VRMate", Label);
         }
 
+        private float turnTime;
+        private Vector3 turnDirection;
+        private float previousWeight;
+        private int turnFrame = -1;
+
+        internal float TrackingSuppression(Animator animator)
+        {
+            return turnFrame == Time.frameCount && animator == avatarAnimator ? previousWeight : 0f;
+        }
+
+        private void FollowArm(bool leftArm, float weight)
+        {
+            Transform Bone(HumanBodyBones bone) => avatarAnimator.GetBoneTransform(bone);
+            var arm = Bone(leftArm ? HumanBodyBones.LeftUpperArm : HumanBodyBones.RightUpperArm);
+            var tip = Bone(leftArm ? HumanBodyBones.LeftIndexDistal : HumanBodyBones.RightIndexDistal);
+            if (!tip) tip = Bone(leftArm ? HumanBodyBones.LeftHand : HumanBodyBones.RightHand);
+            var head = Bone(HumanBodyBones.Head);
+            if (!arm || !tip || !head) return;
+
+            var root = avatarAnimator.transform;
+            if (turnFrame != Time.frameCount - 1)
+            {
+                turnTime = 0f;
+                previousWeight = 0f;
+            }
+            // Keep the last direction during release, instead of following the lowering hand.
+            if (weight >= previousWeight)
+            {
+                turnDirection = root.InverseTransformDirection((tip.position - arm.position).normalized);
+                turnTime += Time.deltaTime;
+            }
+            turnFrame = Time.frameCount;
+            previousWeight = weight;
+            float Ramp(float start, float end) => Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(start, end, turnTime));
+            PointTurn.Apply(root, Bone(HumanBodyBones.Spine), Bone(HumanBodyBones.Chest),
+                Bone(HumanBodyBones.Neck), head, arm, turnDirection,
+                Ramp(.1f, .73f) * weight, Ramp(.21f, .95f) * weight);
+        }
+
         private void LateUpdate()
         {
             if (avatar.Refresh())
@@ -156,6 +195,7 @@ namespace VRMate
             {
                 // PointAim.Time stays within the table, which never reaches the clip's length (BuildTable).
                 VrmaClipLoader.ApplyPose(avatarPose, arm.Clip, (float)aim.Time, (float)aim.Weight, Muscles(arm.Side), ref targetPose, ref sourcePose);
+                FollowArm(arm.Side == PointSide.Left, (float)aim.Weight);
             }
             catch (Exception e)
             {
@@ -184,6 +224,7 @@ namespace VRMate
             // The weight and side belonged to the previous avatar's pose.
             aim.Reset();
             DisposeAvatarPose();
+            turnFrame = -1;
             avatarAnimator = null;
             hips = leftUpperArm = leftLowerArm = leftHand = rightUpperArm = rightLowerArm = rightHand = null;
 

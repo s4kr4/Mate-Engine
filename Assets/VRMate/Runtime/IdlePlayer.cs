@@ -198,6 +198,12 @@ namespace VRMate
                 }
 
                 avatarPose.SetHumanPose(ref targetPose);
+                for (var i = first; i < count; i++)
+                {
+                    var layer = sequence.GetLayer(i);
+                    if (TryGetShown(layer, out var shown))
+                        MotionGaze.Submit(avatarAnimator, shown.Name, layer.Time, layer.Weight);
+                }
             }
             catch (Exception e)
             {

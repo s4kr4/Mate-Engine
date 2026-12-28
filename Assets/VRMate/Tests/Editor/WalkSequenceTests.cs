@@ -82,10 +82,10 @@ namespace VRMate.Tests
             return (double)WalkSequence.MinSpeedScale + r * ((double)WalkSequence.MaxSpeedScale - (double)WalkSequence.MinSpeedScale);
         }
 
-        /// <summary>止め始めてから止まるまでに全速で進む距離 = 全速 × FadeOut ÷ 2。</summary>
-        private static double StoppingDistance(float px, double k)
+        /// <summary>止め始めてから止まるまでに進む距離は倍率 1 の速さ × 一歩の秒数 ÷ 2。</summary>
+        private static double StoppingDistance(float px)
         {
-            return FullSpeed(px, k) * (float)WalkSequence.FadeOut / 2.0;
+            return FullSpeed(px) * WalkSequence.TurnClipSeconds / 2.0;
         }
 
         private static double WaitFor(double r)
@@ -383,7 +383,7 @@ namespace VRMate.Tests
         // ---- 定数 ----
 
         [Test]
-        [Description("定数は計画の値（待ち 15〜30 秒・距離 400〜1000 px・足の速さ 0.5 m/s・向き 90°・入り 0.25 秒・終わり 0.3 秒・話し終えの 1.5 秒・1 回の Advance は 1/15 秒まで）である")]
+        [Description("定数は計画の値（待ち 15〜30 秒・距離 400〜1000 px・足の速さ 0.5 m/s・向き 90°・向きの変更は一歩分・中断時は 0.3 秒・話し終えの 1.5 秒・1 回の Advance は 1/15 秒まで）である")]
         public void Constants_MatchThePlan()
         {
             Assert.That((double)WalkSequence.MinWaitSeconds, Is.EqualTo(15.0));
@@ -392,8 +392,8 @@ namespace VRMate.Tests
             Assert.That((double)WalkSequence.MaxDistance, Is.EqualTo(1000.0));
             Assert.That((double)WalkSequence.FootSpeed, Is.EqualTo(0.5));
             Assert.That((double)WalkSequence.TurnDegrees, Is.EqualTo(90.0));
-            Assert.That((float)WalkSequence.FadeIn, Is.EqualTo(0.25f));
-            Assert.That((float)WalkSequence.FadeOut, Is.EqualTo(0.3f));
+            Assert.That((float)WalkSequence.TurnClipSeconds, Is.EqualTo(0.6f));
+            Assert.That((float)WalkSequence.InterruptFade, Is.EqualTo(0.3f));
             Assert.That((float)WalkSequence.TalkHoldSeconds, Is.EqualTo(1.5f));
             Assert.That((float)WalkSequence.MaxDeltaSeconds, Is.EqualTo(1f / 15f).Within(1e-7f));
         }
@@ -682,7 +682,7 @@ namespace VRMate.Tests
             Assert.That(logs.All(l => !l.IsWalking), Is.True, "切れ目にないのに歩き出した");
         }
 
-        // 重みが 0 のまま歩き出すのは、歩き出したフレームの delta が 0 のときと、進む向きの隙間が止まるまでの距離（18.75 px）以下で最初のフレームから止め始めるとき
+        // 重みが 0 のまま歩き出すのは、歩き出したフレームの delta が 0 のときと、進む向きの隙間が止まるまでの距離（75 px）以下で最初のフレームから止め始めるとき
         [TestCase("歩き出したフレームの delta が 0")]
         [TestCase("隙間が止まるまでの距離より小さい")]
         [Description("歩き出したフレームは、重みが 0 のままでも待機の押さえを求める")]
@@ -1152,22 +1152,29 @@ namespace VRMate.Tests
 
         // ---- 歩く間 ----
 
-        [Test]
-        [Description("歩き出すと重みは 1 フレームごとに delta ÷ 0.25 ずつ上がり、0.25 秒で 1 になる")]
-        public void Advance_RaisesWeightOverFadeIn()
+        [TestCase(0.0)]
+        [TestCase(0.99)]
+        [Description("歩く速さによらず、歩き出しと自然停止の向きはクリップの一歩（0.6 秒）で変わる")]
+        public void Advance_TurnsOverOneStep(double draw)
         {
-            var rig = new Rig(Constant(0.99), Monitors(Wide), 1800f, 100f);
+            var rig = new Rig(Constant(draw), Monitors(Wide), 1800f, 100f);
             var start = rig.StartWalk();
-            Assert.That(start.Weight, Is.InRange(0f, Frame / (float)WalkSequence.FadeIn + WeightTolerance), "歩き出したフレーム");
-
-            var logs = rig.Run((float)WalkSequence.FadeIn + Slack);
+            var logs = rig.FinishWalk();
+            var stop = logs.First(l => l.Weight < l.PrevWeight);
+            var elapsed = start.Delta * ScaleFor(draw);
+            var duration = 0.6 / ScaleFor(draw);
+            Assert.That(start.Weight, Is.InRange(0.0, Frame / duration), "歩き出したフレーム");
             foreach (var log in logs)
             {
-                var expected = Math.Min(1f, log.PrevWeight + log.Delta / (float)WalkSequence.FadeIn);
+                elapsed += log.Delta * ScaleFor(draw);
+                var u = log.Time < stop.Time ? Math.Min(1, elapsed / 0.6)
+                    : Math.Max(0, 1 - (log.Time - stop.PrevTime) / 0.6);
+                var expected = u * u * (3 - 2 * u);
                 Assert.That(log.Weight, Is.EqualTo(expected).Within(WeightTolerance));
             }
 
-            Assert.That(rig.Walk.Weight, Is.EqualTo(1f).Within(WeightTolerance));
+            Assert.That(stop.PrevWeight, Is.EqualTo(1f).Within(WeightTolerance));
+            Assert.That(rig.Walk.Time - stop.PrevTime, Is.EqualTo(0.6).Within(Frame * ScaleFor(draw) + WeightTolerance));
         }
 
         [TestCase("1/60 秒・500 px")]
@@ -1227,14 +1234,14 @@ namespace VRMate.Tests
         }
 
         [Test]
-        [Description("待機に近い時刻の一覧がないとき、残りが 全速（倍率込み）× 0.3 ÷ 2 以下になったら、重みは 1 フレームごとに delta ÷ 0.3 ずつ下がって 0 になり、その間も動く")]
+        [Description("待機に近い時刻の一覧がないとき、残りが停止距離以下になったら、一歩かけて重みが 0 になり、その間も動く")]
         public void Advance_LowersWeightOverFadeOut_WhenRemainingReachesHalfFadeOutDistance()
         {
             var rig = new Rig(Constant(0.99), Monitors(Wide), 1800f, 100f);
             rig.StartWalk();
             var logs = rig.FinishWalk();
             var distance = DistanceFor(0.99);
-            var threshold = StoppingDistance(Px, ScaleFor(0.99));
+            var threshold = StoppingDistance(Px);
             var oneFrame = FullSpeed(Px, ScaleFor(0.99)) * Frame * 1.01;
 
             var endFrame = logs.FindIndex(l => l.Weight < l.PrevWeight);
@@ -1249,9 +1256,12 @@ namespace VRMate.Tests
             Assert.That(entered, Is.LessThanOrEqualTo(threshold + oneFrame), "残りが閾値より大きいうちに終わりに入った");
 
             var movedWhileEnding = 0;
+            var elapsed = 0f;
             for (var i = endFrame; i < logs.Count; i++)
             {
-                var expected = Math.Max(0f, logs[i].PrevWeight - logs[i].Delta / (float)WalkSequence.FadeOut);
+                elapsed += logs[i].Delta;
+                var u = Math.Max(0f, 1 - elapsed * ScaleFor(0.99) / WalkSequence.TurnClipSeconds);
+                var expected = u * u * (3 - 2 * u);
                 Assert.That(logs[i].Weight, Is.EqualTo(expected).Within(WeightTolerance), i + " フレーム目");
                 if (logs[i].StepX != 0f)
                 {
@@ -1282,7 +1292,7 @@ namespace VRMate.Tests
         }
 
         // ClipLength 1 で 0.6 を歩き出しの時刻に、0.1 と 0.5 を待機に近い時刻にして、どれか 1 つを不正にする。
-        // 一覧を使えば、0.5 を越えたフレーム（残り約 41 px）で止め始めるので、残りだけの規則（18.75 px）と区別できる
+        // 一覧を使えば、0.5 を越えたフレーム（残り約 100 px）で止め始めるので、残りだけの規則（75 px）と区別できる
         [TestCase("クリップの長さが 0", 0f, 0.6f, "有効")]
         [TestCase("クリップの長さが負", -1f, 0.6f, "有効")]
         [TestCase("クリップの長さが NaN", float.NaN, 0.6f, "有効")]
@@ -1293,7 +1303,7 @@ namespace VRMate.Tests
         [TestCase("歩き出しの時刻がクリップの長さより大きい", 1f, 1.6f, "有効")]
         [TestCase("待機に近い時刻の一覧が null", 1f, 0.6f, "null")]
         [TestCase("待機に近い時刻の一覧が空", 1f, 0.6f, "空")]
-        [Description("クリップの長さ・歩き出しの時刻・待機に近い時刻の一覧のどれかが不正なら、時刻は 0 から始まり、残りが 全速 × 0.3 ÷ 2 以下になったフレームで止め始める")]
+        [Description("クリップの長さ・歩き出しの時刻・待機に近い時刻の一覧のどれかが不正なら、時刻は 0 から始まり、残りが停止距離以下になったフレームで止め始める")]
         public void Advance_StartsAtZeroAndStopsByRemaining_WhenClipInputsAreInvalid(string label, float clipLength, float startTime, string restKind)
         {
             // 待ち 15 秒・距離 400 px・左・倍率 0.5
@@ -1311,10 +1321,10 @@ namespace VRMate.Tests
             AssertEndsByRemaining(logs, DistanceFor(0.0), 0.5, label);
         }
 
-        /// <summary>止め始めたフレームが、残りが 全速 × 0.3 ÷ 2 を 1 フレーム分の誤差で切ったフレームであること。</summary>
+        /// <summary>止め始めたフレームが、残りが停止距離を 1 フレーム分の誤差で切ったフレームであること。</summary>
         private static void AssertEndsByRemaining(List<FrameLog> logs, double distance, double k, string because)
         {
-            var threshold = StoppingDistance(Px, k);
+            var threshold = StoppingDistance(Px);
             var oneFrame = FullSpeed(Px, k) * Frame * 1.01;
             var endFrame = logs.FindIndex(l => l.Weight < l.PrevWeight);
             Assert.That(endFrame, Is.GreaterThan(0), because + ": 重みが下がらない");
@@ -1330,12 +1340,9 @@ namespace VRMate.Tests
 
         // ---- 待機に近い時刻で止め始める ----
 
-        // ClipLength 1・倍率 0.5（クリップは 1 秒に 0.5 秒進む）・全速 125 px/秒・距離 493.75 px・止まるまでの距離 18.75 px。
+        // ClipLength 1・倍率 0.5（クリップは 1 秒に 0.5 秒進む）・全速 125 px/秒・距離 493.75 px・止まるまでの距離 75 px。
         // 待機に近い時刻 0.2 と 0.5 は間が 0.3 と 0.7 で非対称。0.2 から歩き出すと、時刻 0.5（約 0.6 秒）・1.2（2.0 秒）・1.5（2.6 秒）で越える。
-        //   0.5 を越えたとき: 残り約 433 > 次（1.2）までの 0.7 × 250 + 18.75 = 193.75 → 続ける
-        //   1.2 を越えたとき: 残り約 259 > 次（1.5）までの 0.3 × 250 + 18.75 = 93.75 → 続ける
-        //   1.5 を越えたとき: 残り約 185 は、次（2.2）までの 175 より大きく、止まるまでの距離を足した 193.75 より小さい → 止め始める
-        // 和でなく次までの距離だけで比べると 1.5 では続け、残りが 18.75 px になる時刻 2.16 ごろ（待機に近い時刻ではない）で止め始める
+        // 時刻 1.5 では残り約 244 px。次の時刻までの 175 px は進めても、そこからの停止距離 75 px が足りない。
         [TestCase("小さい順", new[] { 0.2f, 0.5f })]
         [TestCase("並びが乱れている", new[] { 0.5f, 0.2f })]
         [TestCase("NaN・負・クリップの長さ以上を含む", new[] { 1.3f, 0.2f, float.NaN, -0.4f, 0.5f, 7f })]
@@ -1354,14 +1361,14 @@ namespace VRMate.Tests
             Assert.That(endFrame, Is.GreaterThan(0), label + ": 重みが下がらない");
             Assert.That((double)logs[endFrame].Time, Is.InRange(1.5 - WeightTolerance, 1.5 + 2.0 * 0.5 * Frame + WeightTolerance), label + ": 止め始めた時刻が 1.5（待機に近い時刻 0.5）を越えたフレームでない");
             var remaining = DistanceFor(DistanceRandom) - Math.Abs(logs[endFrame].WalkedBefore);
-            Assert.That(remaining, Is.InRange(0.7 * FullSpeed(Px) + StepTolerance, 0.7 * FullSpeed(Px) + StoppingDistance(Px, 0.5)), label + ": 止め始めたときの残りが、次までの距離 175 px と、止まるまでの距離との和 193.75 px の間にない");
+            Assert.That(remaining, Is.InRange(0.7 * FullSpeed(Px) + StepTolerance, 0.7 * FullSpeed(Px) + StoppingDistance(Px)), label + ": 止め始めたときの残りが、次までの距離 175 px と、止まるまでの距離との和 250 px の間にない");
             Assert.That(Math.Abs(rig.Walked), Is.LessThanOrEqualTo(DistanceFor(DistanceRandom) + StepTolerance), label + ": 距離を超えた");
-            Assert.That(Math.Abs(rig.Walked), Is.InRange(320.0, 340.0), label + ": 止まった位置が 1.5 から止まるまでの距離（約 309 + 18.75 px）にない");
+            Assert.That(Math.Abs(rig.Walked), Is.InRange(320.0, 340.0), label + ": 止まった位置が 1.5 から止まるまでの距離（約 250 + 75 px）にない");
         }
 
         // ClipLength 1・待機に近い時刻 0.2 と 0.7（間はどちらも 0.5、次までの距離 0.5 × 250 = 125 px）・倍率 0.5・距離 493.75 px。
-        // 0.2 から歩き出すと、時刻 0.7（1 秒）・1.2（2 秒）・1.7（3 秒）で越え、そのときの残りは約 384・259・135 px。
-        // 1.7 での残り約 135 は 125 < 残り ≤ 125 + 18.75 に入るので、そこで止め始める
+        // 0.2 から歩き出すと、時刻 0.7（1 秒）・1.2（2 秒）・1.7（3 秒）で越え、そのときの残りは約 448・319・194 px。
+        // 1.7 での残り約 194 は 125 < 残り ≤ 125 + 75 に入るので、そこで止め始める
         [Test]
         [Description("越えたときの残りが、次の待機に近い時刻まで進む距離より大きく、止まるまでの距離との和以下なら、その待機に近い時刻で止め始め、止まる位置は狙った位置を越えず、次までの距離と止まるまでの距離の和より手前にはならない")]
         public void Advance_StartsSlowingDownAtRestTime_WhenOnlyTheStoppingDistanceIsOutOfReach()
@@ -1374,7 +1381,7 @@ namespace VRMate.Tests
 
             var distance = DistanceFor(DistanceRandom);
             var toNext = 0.5 * FullSpeed(Px);
-            var stopping = StoppingDistance(Px, 0.5);
+            var stopping = StoppingDistance(Px);
             var endFrame = logs.FindIndex(l => l.Weight < l.PrevWeight);
             Assert.That(endFrame, Is.GreaterThan(0), "重みが下がらない");
             var crossed = 1.0 + (double)0.7f;
@@ -1387,14 +1394,14 @@ namespace VRMate.Tests
         }
 
         // ClipLength 2・待機に近い時刻 0.2 と 0.205・倍率 0.5・全速 250 px/秒。0.2 から歩き出すと、最初のフレーム（時刻 0.2 → 約 0.208）で 0.205 を越え、
-        // 次は 2.2 なので、比べる和は (2.2 − 0.205) × 250 + 止まるまでの距離 ≈ 517.5 px。最初のフレームの残りは距離そのものなので、
+        // 次は 2.2 なので、比べる和は (2.2 − 0.205) × 250 + 止まるまでの距離 ≈ 573.75 px。最初のフレームの残りは距離そのものなので、
         // 距離の乱数を選んで、残りを和とちょうど等しく（double で一致）、または 1 ulp だけ小さくする
         [TestCase("残りが和とちょうど等しい", 0, false)]
         [TestCase("残りが和より 1 ulp 小さい", -1, true)]
         [Description("越えたときの次の待機に近い時刻まで進む距離と止まるまでの距離の和が残りとちょうど等しければ止め始めず、残りが和より小さければそのフレームで止め始める")]
         public void Advance_StartsSlowingDownAtRestTime_OnlyWhenTheSumIsGreaterThanRemaining(string label, int ulps, bool slowsDown)
         {
-            var sum = (((double)2f + (double)0.2f) - (double)0.205f) * FullSpeed(Px) + StoppingDistance(Px, 0.5);
+            var sum = (((double)2f + (double)0.2f) - (double)0.205f) * FullSpeed(Px) + StoppingDistance(Px);
             var target = Offset(sum, ulps);
             var distanceRandom = DistanceRandomFor(target);
             var random = new ScriptedRandom(0.0, 0.0, distanceRandom, 0.0, 0.0);
@@ -1442,7 +1449,7 @@ namespace VRMate.Tests
         }
 
         // ClipLength 1・待機に近い時刻 0.99 だけ・歩き出しの時刻 0.01・倍率 0.5・距離 400 px。1/15 秒ずつ進めると時刻は 1 フレームに 1/30 進み、
-        // 0.9767 → 1.01 のフレームで 0.99 と周期の境目 1.0 を同時に越える。そのときの残り約 166 < 1 周先までの 250 + 18.75 → 止め始める
+        // 0.9767 → 1.01 のフレームで 0.99 と周期の境目 1.0 を同時に越える。そのときの残り約 225 < 1 周先までの 250 + 75 → 止め始める
         [Test]
         [Description("1 フレームで待機に近い時刻とクリップの周期の境目を同時に越えても、そのフレームで止め始めを判定する")]
         public void Advance_StartsSlowingDownAtRestTime_WhenTheFrameAlsoCrossesTheClipLength()
@@ -1462,7 +1469,7 @@ namespace VRMate.Tests
         [Description("待機に近い時刻が 1 つだけなら、越えたときの次はクリップ 1 周先の同じ時刻として比べる")]
         public void Advance_UsesOnePeriodAhead_WhenThereIsOnlyOneRestTime()
         {
-            // 0.3 から歩き出し、1.3（2.0 秒）で越える。残り約 166 < 1 周 1.0 × 250 + 18.75 = 268.75 → 止め始める
+            // 0.3 から歩き出し、1.3（2.0 秒）で越える。残り約 225 < 1 周 1.0 × 250 + 75 = 325 → 止め始める
             var rig = new Rig(Constant(0.0), Monitors(Wide), 1870f, 100f) { ClipLength = 1f, StartTime = 0.3f, RestTimes = new[] { 0.3f } };
             rig.StartWalk();
             var logs = rig.FinishWalk();
@@ -1473,10 +1480,10 @@ namespace VRMate.Tests
         }
 
         [Test]
-        [Description("歩いている間にどの待機に近い時刻も越えないうちに残りが少なくなれば、残りが 全速 × 0.3 ÷ 2 以下になったフレームで止め始める")]
+        [Description("歩いている間にどの待機に近い時刻も越えないうちに残りが少なくなれば、残りが停止距離以下になったフレームで止め始める")]
         public void Advance_StopsByRemaining_WhenNoRestTimeIsCrossedBeforeTheEnd()
         {
-            // クリップ 10 秒・待機に近い時刻 0.3 だけ。次に越えるのは 20 秒後で、400 px は約 3.3 秒で歩き終える
+            // クリップ 10 秒・待機に近い時刻 0.3 だけ。次に越えるのは 20 秒後で、400 px は約 4.4 秒で歩き終える
             var rig = new Rig(Constant(0.0), Monitors(Wide), 1870f, 100f) { ClipLength = 10f, StartTime = 0.3f, RestTimes = new[] { 0.3f } };
             rig.StartWalk();
             var logs = rig.FinishWalk();
@@ -1707,10 +1714,10 @@ namespace VRMate.Tests
         }
 
         [Test]
-        [Description("左右の隙間がどちらも終わりに入る残り（全速 × 0.3 ÷ 2）より小さくても、歩き出したフレームは歩いていることになり、そのあと端を越えずに歩き終える")]
+        [Description("左右の隙間がどちらも終わりに入る残り（停止距離）より小さくても、歩き出したフレームは歩いていることになり、そのあと端を越えずに歩き終える")]
         public void Advance_StartsWalkingAndStaysInside_WhenGapsAreShorterThanEndingLength()
         {
-            // 幅 800 のモニターに幅 780 の体。隙間は左右とも 10 px（倍率 0.5 で終わりに入る残り 18.75 px より小さい）→ 右
+            // 幅 800 のモニターに幅 780 の体。隙間は左右とも 10 px（倍率 0.5 で終わりに入る残り 75 px より小さい）→ 右
             var rig = new Rig(Constant(0.0), Monitors(Small), 10f, 780f, 100f, 300f);
             var start = rig.StartWalk();
             var logs = rig.FinishWalk();
@@ -1722,10 +1729,10 @@ namespace VRMate.Tests
         }
 
         [Test]
-        [Description("進む向きの隙間が終わりに入る残り（全速 × 0.3 ÷ 2）より大きく距離より小さければ、隙間の分だけ動いて端で止まる")]
+        [Description("進む向きの隙間が終わりに入る残り（停止距離）より大きく距離より小さければ、隙間の分だけ動いて端で止まる")]
         public void Advance_MovesTheWholeGapAndStopsAtEdge_WhenGapIsBetweenEndingLengthAndDistance()
         {
-            // 幅 800 のモニターに幅 600 の体。隙間は左右とも 100 px（18.75 < 100 < 距離 400）→ 右
+            // 幅 800 のモニターに幅 600 の体。隙間は左右とも 100 px（75 < 100 < 距離 400）→ 右
             var rig = new Rig(Constant(0.0), Monitors(Small), 100f, 600f, 100f, 300f);
             var start = rig.StartWalk();
             var logs = rig.FinishWalk();
@@ -1755,18 +1762,18 @@ namespace VRMate.Tests
         {
             var rig = new Rig(Constant(0.99), Monitors(Wide), 1800f, 100f);
             rig.StartWalk();
-            rig.Run(0.5);
+            rig.Run(1.3);
             Assert.That(rig.Walk.Weight, Is.EqualTo(1f).Within(WeightTolerance), "全速で歩いていない");
             var direction = rig.Walk.Direction;
             Break(rig, kind);
 
-            var logs = rig.Run((float)WalkSequence.FadeOut + Frame);
+            var logs = rig.Run((float)WalkSequence.InterruptFade + Frame);
             for (var i = 0; i < logs.Count; i++)
             {
                 var log = logs[i];
                 Assert.That(log.StepX, Is.EqualTo(0f), kind + ": " + i + " フレーム目に動いた");
                 Assert.That(log.IsWalking, Is.False, kind + ": " + i + " フレーム目");
-                Assert.That(log.Weight, Is.EqualTo(Math.Max(0f, log.PrevWeight - log.Delta / (float)WalkSequence.FadeOut)).Within(WeightTolerance), kind + ": " + i + " フレーム目の重み");
+                Assert.That(log.Weight, Is.EqualTo(Math.Max(0f, log.PrevWeight - log.Delta / (float)WalkSequence.InterruptFade)).Within(WeightTolerance), kind + ": " + i + " フレーム目の重み");
                 Assert.That(log.Direction, Is.EqualTo(direction), kind + ": 向きが変わった");
             }
 
@@ -2228,7 +2235,8 @@ namespace VRMate.Tests
                 Require(log.Direction == -1 || log.Direction == 1, "Direction が −1 / +1 でない");
 
                 // 重みは跳ばない
-                var maxRate = 1f / Math.Min((float)WalkSequence.FadeIn, (float)WalkSequence.FadeOut);
+                // Smoothstep reaches its maximum slope of 1.5 halfway through a fade.
+                var maxRate = Math.Max(1.5f * WalkSequence.MaxSpeedScale / WalkSequence.TurnClipSeconds, 1f / WalkSequence.InterruptFade);
                 Require(Math.Abs(log.Weight - log.PrevWeight) <= log.Delta * maxRate + WeightTolerance, "重みが跳んだ");
 
                 // 歩き出すのは、重みが 0 に戻っていて、歩き出せる状態が 15 秒以上続いたあとだけ
@@ -2295,7 +2303,7 @@ namespace VRMate.Tests
                     Require(!log.IsWalking, "状態が崩れているのに歩いている");
                     if (log.PrevWeight > 0f)
                     {
-                        var expected = Math.Max(0f, log.PrevWeight - log.Delta / (float)WalkSequence.FadeOut);
+                        var expected = Math.Max(0f, log.PrevWeight - log.Delta / (float)WalkSequence.InterruptFade);
                         Require(Math.Abs(log.Weight - expected) <= WeightTolerance, "重みの戻り方が delta ÷ 0.3 ずつでない");
                     }
                 }

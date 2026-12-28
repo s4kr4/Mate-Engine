@@ -139,6 +139,7 @@ namespace VRMate
             try
             {
                 ApplyPose(motion, fade.Time, fade.Weight, fade.Weight * lowerBody.Weight);
+                MotionGaze.Submit(avatarAnimator, motion.Name, fade.Time, fade.Weight);
             }
             catch (Exception e)
             {

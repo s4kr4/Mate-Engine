@@ -2193,5 +2193,34 @@ namespace VRMate.Tests
 
             return transition;
         }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void LateUpdate_BlendsLookWithCursorOrRestAndRespectsExplicitTarget(bool mouse)
+        {
+            var rig = StartGazeRig(Quaternion.identity, true, c => Set(c, "enableMouseTracking", mouse));
+            var pose = PoseNamed("identity", 0);
+            var submit = Type.GetType("VRMate.MotionGaze, Assembly-CSharp", true)
+                .GetMethod("Submit", BindingFlags.NonPublic | BindingFlags.Static);
+            void Show(string name, float time) => submit.Invoke(null, new object[]
+                { rig.Tracking.GetComponent<Animator>(), name, time, 1f });
+
+            Frame(rig, pose, null, null);
+            var original = VrmEye(rig);
+            Show("Idle/idle_6_look", .84f);
+            Frame(rig, pose, null, null);
+            Assert.That(Distance(VrmEye(rig), new Vector2(-68f, 9f)), Is.LessThan(.01));
+            Frame(rig, pose, FarRight, null);
+            var explicitEye = VrmEye(rig);
+            Show("wave_a", .7f);
+            Frame(rig, pose, FarRight, null);
+            Assert.That(Distance(VrmEye(rig), explicitEye), Is.LessThan(.01));
+            Frame(rig, pose, null, null);
+            Assert.That(Distance(VrmEye(rig), original), Is.LessThan(.01));
+
+            Show("Think/think_2_lean", 2f);
+            Frame(rig, pose, null, ThinkingGaze);
+            Assert.That(Distance(VrmEye(rig), new Vector2(41f, 71f)), Is.LessThan(.01));
+        }
     }
 }

@@ -70,7 +70,7 @@ namespace VRMate
     /// of reach, or, failing that, when only the stopping distance is left. The walk ends early when
     /// the body's edge reaches the edge of the monitor it started on, and the next walk then goes the
     /// other way. When walking stops being possible the window stops at once and the weight falls to 0
-    /// over FadeOut. The window never moves vertically. The random source is drawn in a fixed order:
+    /// over InterruptFade. The window never moves vertically. The random source is drawn in a fixed order:
     /// the wait whenever a wait starts, then at the start of a walk the distance, (only when both ways
     /// are open) the direction and the speed scale. Not thread-safe; call from one thread.
     /// </summary>
@@ -93,8 +93,9 @@ namespace VRMate
         /// <summary>The body turns this far toward the way it walks.</summary>
         public const float TurnDegrees = 90f;
 
-        public const float FadeIn = 0.25f;
-        public const float FadeOut = 0.3f;
+        // One step of the walk clip (18 frames at 30 fps), independent of playback speed.
+        public const float TurnClipSeconds = 0.6f;
+        public const float InterruptFade = 0.3f;
 
         /// <summary>The same pause after talking as the idle's, so a sentence break does not start a walk.</summary>
         public const float TalkHoldSeconds = IdleSequence.TalkHoldSeconds;
@@ -125,6 +126,7 @@ namespace VRMate
 
         // The last walk ended at the monitor's edge: the next one goes the other way.
         private bool _stoppedAtEdge;
+        private float _fadeProgress;
 
         public WalkSequence(Func<double> random)
         {
@@ -233,7 +235,7 @@ namespace VRMate
         private void FadeAway(float delta)
         {
             Time = (float)(Time + _scale * delta);
-            Weight = Math.Max(0f, Weight - delta / FadeOut);
+            Weight = Math.Max(0f, Weight - delta / InterruptFade);
         }
 
         /// <summary>
@@ -250,15 +252,24 @@ namespace VRMate
             var fullSpeed = FullSpeed(input.PixelsPerMeter);
             var speed = fullSpeed * _scale;
 
-            // Starting the slow-down half its length before the end lands the stop near it: the weight falls linearly over FadeOut.
-            var stopping = speed * FadeOut / 2.0;
-            if (!_ending && (remaining <= stopping || RestTimeEnds(previousTime, Time, fullSpeed, stopping, remaining)))
+            // A slower clip travels proportionally slower for proportionally longer.
+            // Smoothstep is symmetric, so the mean weight over a full stop is 0.5.
+            var stopping = fullSpeed * TurnClipSeconds / 2.0;
+            // In a narrow gap we may need to reverse the fade before reaching full speed.
+            // Integrate smoothstep from 0 to u; a full fade would overestimate that distance.
+            var u = (double)_fadeProgress;
+            var brakeNow = first ? stopping : stopping * u * u * u * (2.0 - u);
+            if (!_ending && (remaining <= brakeNow || RestTimeEnds(previousTime, Time, fullSpeed, stopping, remaining)))
             {
                 _ending = true;
                 _endingAtEdge = gap < left;
             }
 
-            Weight = _ending ? Math.Max(0f, Weight - delta / FadeOut) : Math.Min(1f, Weight + delta / FadeIn);
+            // Ease the pose and the window together. Reversing during the start keeps the same weight.
+            var progress = (float)(_scale * delta / TurnClipSeconds);
+            _fadeProgress = _ending ? Math.Max(0f, _fadeProgress - progress)
+                                    : Math.Min(1f, _fadeProgress + progress);
+            Weight = _fadeProgress * _fadeProgress * (3f - 2f * _fadeProgress);
 
             // Never past what is left, so the body's edge never crosses the monitor's.
             var step = Math.Min(speed * Weight * delta, Math.Max(0.0, remaining));
@@ -350,6 +361,7 @@ namespace VRMate
 
             IsWalking = true;
             Direction = direction;
+            _fadeProgress = 0f;
             Weight = 0f;
             _scale = MinSpeedScale + Draw() * (MaxSpeedScale - MinSpeedScale);
             Time = TakeClipInput(input) ? input.StartTime : 0f;

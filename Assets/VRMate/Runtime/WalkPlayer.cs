@@ -69,6 +69,7 @@ namespace VRMate
 
         private string folder;
         private WalkSequence sequence;
+        private readonly WalkTransition transition = new WalkTransition();
         private VrmaClip clip;
 
         // Set when copying the clip's pose failed: the avatar stops walking until the next avatar change.
@@ -378,6 +379,7 @@ namespace VRMate
             var weight = sequence.Weight;
             if (!(weight > 0f) || clip == null || clipBroken || avatarPose == null)
             {
+                transition.Reset();
                 return;
             }
 
@@ -385,7 +387,18 @@ namespace VRMate
             var time = sequence.Time % length;
             try
             {
-                VrmaClipLoader.ApplyPose(avatarPose, clip, time, weight, Turn(), ref targetPose, ref sourcePose);
+                float degrees = TurnDegrees();
+                transition.Begin();
+                var blend = transition.Advance(weight, degrees);
+                var turn = Quaternion.AngleAxis(degrees, Vector3.up);
+                VrmaClipLoader.Sample(clip, time, ref sourcePose);
+                sourcePose.bodyRotation = turn * sourcePose.bodyRotation;
+                sourcePose.bodyPosition = turn * sourcePose.bodyPosition;
+                avatarPose.GetHumanPose(ref targetPose);
+                VrmaClipLoader.BlendPose(ref targetPose, ref sourcePose, blend.x, weight);
+                avatarPose.SetHumanPose(ref targetPose);
+                transition.Apply(avatarAnimator, blend.y, weight, clip.Name, time);
+                MotionGaze.Submit(avatarAnimator, clip.Name, time, weight);
             }
             catch (Exception e)
             {
@@ -401,7 +414,7 @@ namespace VRMate
         /// camera in front of the avatar it is the root's -x), so a turned root or camera still faces right.
         /// HumanPose's body rotation and position are in the root's space.
         /// </summary>
-        private Quaternion Turn()
+        private float TurnDegrees()
         {
             var view = Camera.main;
             var side = 1f;
@@ -411,7 +424,7 @@ namespace VRMate
                 side = right.x >= 0f ? 1f : -1f;
             }
 
-            return Quaternion.AngleAxis(sequence.Direction * side * WalkSequence.TurnDegrees, Vector3.up);
+            return sequence.Direction * side * WalkSequence.TurnDegrees;
         }
 
         private void SetAvatar(Animator found)
@@ -441,12 +454,14 @@ namespace VRMate
                 return;
             }
 
+            transition.Bind(found);
             sequence = new WalkSequence(random.NextDouble);
             Load(generation);
         }
 
         private void DisposeAvatarPose()
         {
+            transition.Clear();
             if (avatarPose != null)
             {
                 avatarPose.Dispose();
