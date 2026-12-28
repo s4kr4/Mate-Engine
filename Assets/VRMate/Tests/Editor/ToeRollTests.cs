@@ -6,7 +6,7 @@ namespace VRMate.Tests
 {
     public class ToeRollTests
     {
-        private static Vector2 Angles(float time, bool right, float weight = 1f, string clip = "Walk/walk_8")
+        private static Vector2 Angles(float time, bool right, float weight = 1f, string clip = "Walk/walk")
         {
             var type = Type.GetType("VRMate.ToeRoll, Assembly-CSharp", true);
             return (Vector2)type.GetMethod("Angles").Invoke(null, new object[] { clip, time, right, weight });

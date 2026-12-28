@@ -11,7 +11,7 @@ namespace VRMate.Tests
         [Test]
         public void ThighLoadingAlternatesAndFadesWithWalk()
         {
-            float Load(float t, bool right = false, float weight = 1f, string clip = "Walk/walk_8") =>
+            float Load(float t, bool right = false, float weight = 1f, string clip = "Walk/walk") =>
                 (float)Runtime.GetMethod("ThighLoad").Invoke(null, new object[] { clip, t, right, weight });
             Assert.That(Load(.1f), Is.EqualTo(100f).Within(.001f));
             Assert.That(Load(.7f, true), Is.EqualTo(100f).Within(.001f));

@@ -40,15 +40,14 @@ namespace VRMate
 
         private static readonly Dictionary<string, Cue[]> Cues = new Dictionary<string, Cue[]>(MotionFiles.NameComparer)
         {
-            ["Idle/idle_1_breath"] = new[] { new Cue(2.1f, 2.33f, 3.1f, 3.48f, -17, 6), new Cue(7.46f, 7.71f, 8.65f, 9.04f, 22, -9) },
-            ["Idle/idle_3_sway"] = new[] { new Cue(.63f, .88f, 1.4f, 2.12f, -26, 4), new Cue(3.2f, 3.5f, 4.16f, 4.86f, 24, -6), new Cue(7.9f, 8.15f, 8.69f, 9.14f, 17, 3) },
-            ["Idle/idle_4_stretch"] = new[] { new Cue(.86f, 1.19f, 1.68f, 2.16f, 0, -27), new Cue(2.04f, 2.7f, 5.91f, 7.2f, -9, 46), new Cue(7.6f, 8.03f, 8.84f, 10, 6, -26) },
-            ["Idle/idle_5_shoulders"] = new[] { new Cue(.63f, .96f, 1.78f, 2.45f, 26, -23), new Cue(4.12f, 4.46f, 5.24f, 6.14f, -33, -20), new Cue(6.41f, 6.86f, 7.44f, 8.26f, 14, 18) },
-            ["Idle/idle_7_balance"] = new[] { new Cue(.38f, .67f, 1.6f, 2.69f, -29, -9), new Cue(5.1f, 5.34f, 6.6f, 7.86f, 33, 7), new Cue(10.16f, 10.4f, 11.26f, 11.89f, -16, 4) },
-            ["Talk/talk_1_calm"] = new[] { new Cue(.71f, .92f, 1.11f, 1.73f, 0, 15), new Cue(3.09f, 3.29f, 3.92f, 4.29f, -32, 12), new Cue(5.13f, 5.34f, 5.67f, 6.06f, 3, 16) },
-            ["Think/think_2_lean"] = new[] { new Cue(.92f, 1.24f, 2.41f, 2.73f, 16, -14), new Cue(3.8f, 4.09f, 4.81f, 5.17f, -32, -20), new Cue(5.52f, 5.8f, 6.55f, 7.13f, 9, -7) },
-            ["Walk/walk_7"] = WalkCues,
-            ["Walk/walk_8"] = WalkCues,
+            ["Idle/idle_breath"] = new[] { new Cue(2.1f, 2.33f, 3.1f, 3.48f, -17, 6), new Cue(7.46f, 7.71f, 8.65f, 9.04f, 22, -9) },
+            ["Idle/idle_sway"] = new[] { new Cue(.63f, .88f, 1.4f, 2.12f, -26, 4), new Cue(3.2f, 3.5f, 4.16f, 4.86f, 24, -6), new Cue(7.9f, 8.15f, 8.69f, 9.14f, 17, 3) },
+            ["Idle/idle_stretch"] = new[] { new Cue(.86f, 1.19f, 1.68f, 2.16f, 0, -27), new Cue(2.04f, 2.7f, 5.91f, 7.2f, -9, 46), new Cue(7.6f, 8.03f, 8.84f, 10, 6, -26) },
+            ["Idle/idle_shoulders"] = new[] { new Cue(.63f, .96f, 1.78f, 2.45f, 26, -23), new Cue(4.12f, 4.46f, 5.24f, 6.14f, -33, -20), new Cue(6.41f, 6.86f, 7.44f, 8.26f, 14, 18) },
+            ["Idle/idle_balance"] = new[] { new Cue(.38f, .67f, 1.6f, 2.69f, -29, -9), new Cue(5.1f, 5.34f, 6.6f, 7.86f, 33, 7), new Cue(10.16f, 10.4f, 11.26f, 11.89f, -16, 4) },
+            ["Talk/talk_calm"] = new[] { new Cue(.71f, .92f, 1.11f, 1.73f, 0, 15), new Cue(3.09f, 3.29f, 3.92f, 4.29f, -32, 12), new Cue(5.13f, 5.34f, 5.67f, 6.06f, 3, 16) },
+            ["Think/think_lean"] = new[] { new Cue(.92f, 1.24f, 2.41f, 2.73f, 16, -14), new Cue(3.8f, 4.09f, 4.81f, 5.17f, -32, -20), new Cue(5.52f, 5.8f, 6.55f, 7.13f, 9, -7) },
+            ["Walk/walk"] = WalkCues,
             ["greet_a"] = new[] { new Cue(.02f, .39f, 1.91f, 2.94f, 0, -46) },
             ["greet_b"] = new[] { new Cue(.24f, .62f, 2.18f, 2.99f, 0, -55) },
             ["joy_a"] = new[] { new Cue(.03f, .24f, .36f, .62f, 0, -23), new Cue(.59f, .78f, .93f, 1.22f, 3, 31), new Cue(1.26f, 1.44f, 1.59f, 1.97f, -4, 24) },
@@ -103,7 +102,7 @@ namespace VRMate
             float influence = 0f;
             Vector2 target;
             bool turn;
-            if (MotionFiles.NameComparer.Equals(name, "Idle/idle_6_look"))
+            if (MotionFiles.NameComparer.Equals(name, "Idle/idle_look"))
             {
                 target = LookAround(time);
                 influence = Envelope(time, .7f, 11.23f);
@@ -112,7 +111,7 @@ namespace VRMate
             else
             {
                 if (!Cues.TryGetValue(name, out var cues)) return Vector4.zero;
-                bool thinking = MotionFiles.NameComparer.Equals(name, "Think/think_2_lean");
+                bool thinking = MotionFiles.NameComparer.Equals(name, "Think/think_lean");
                 target = thinking ? new Vector2(25f, 85f) : Vector2.zero;
                 foreach (var cue in cues)
                 {
@@ -120,7 +119,7 @@ namespace VRMate
                     influence = Mathf.Max(influence, cue.Influence(time));
                 }
                 turn = thinking || name.IndexOf('/') < 0 ||
-                       MotionFiles.NameComparer.Equals(name, "Idle/idle_4_stretch");
+                       MotionFiles.NameComparer.Equals(name, "Idle/idle_stretch");
             }
 
             float amount = influence * Mathf.Clamp01(weight);
@@ -144,7 +143,7 @@ namespace VRMate
             }
             normal *= 1f - Mathf.Clamp01(weight);
             thinking *= 1f - Mathf.Clamp01(weight);
-            if (MotionFiles.NameComparer.Equals(name, "Think/think_2_lean"))
+            if (MotionFiles.NameComparer.Equals(name, "Think/think_lean"))
                 thinking += Sample(name, time, weight);
             else
                 normal += Sample(name, time, weight);

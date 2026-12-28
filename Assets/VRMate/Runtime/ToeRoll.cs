@@ -38,7 +38,7 @@ namespace VRMate
 
         public static Vector2 Angles(string clip, float time, bool right, float weight)
         {
-            if (weight <= 0f || !MotionFiles.NameComparer.Equals(clip, "Walk/walk_8"))
+            if (weight <= 0f || !MotionFiles.NameComparer.Equals(clip, "Walk/walk"))
                 return Vector2.zero;
 
             float sample = Mathf.Repeat(time * 45f + (right ? 27f : 0f), 54f) - 16f;

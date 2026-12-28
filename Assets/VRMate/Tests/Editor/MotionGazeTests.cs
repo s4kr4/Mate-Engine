@@ -15,16 +15,15 @@ namespace VRMate.Tests
             return (Vector4)Runtime.GetMethod("Sample").Invoke(null, new object[] { clip, time, weight });
         }
 
-        [TestCase("Idle/idle_1_breath", 2.5f)]
-        [TestCase("Idle/idle_3_sway", 1f)]
-        [TestCase("Idle/idle_4_stretch", 4f)]
-        [TestCase("Idle/idle_5_shoulders", 1.5f)]
-        [TestCase("Idle/idle_6_look", .9f)]
-        [TestCase("Idle/idle_7_balance", 1f)]
-        [TestCase("Talk/talk_1_calm", 3.5f)]
-        [TestCase("Think/think_2_lean", 2f)]
-        [TestCase("Walk/walk_7", 1f)]
-        [TestCase("Walk/walk_8", 1f)]
+        [TestCase("Idle/idle_breath", 2.5f)]
+        [TestCase("Idle/idle_sway", 1f)]
+        [TestCase("Idle/idle_stretch", 4f)]
+        [TestCase("Idle/idle_shoulders", 1.5f)]
+        [TestCase("Idle/idle_look", .9f)]
+        [TestCase("Idle/idle_balance", 1f)]
+        [TestCase("Talk/talk_calm", 3.5f)]
+        [TestCase("Think/think_lean", 2f)]
+        [TestCase("Walk/walk", 1f)]
         [TestCase("nod_a", .5f)]
         [TestCase("nod_b", .42f)]
         [TestCase("disagree_a", .4f)]
@@ -48,7 +47,7 @@ namespace VRMate.Tests
         public void ExcludedClipsAndUnknownNamesLeaveTrackingAlone()
         {
             foreach (var clip in new[] { "hi_a", "hi_b", "wave_a", "wave_b", "explain_a", "explain_b",
-                "Talk/talk_3_explain", "Point/left", "Point/right", "Idle/custom", "Talk/idle_6_look" })
+                "Talk/talk_explain", "Point/left", "Point/right", "Idle/custom", "Talk/idle_look" })
             {
                 for (int i = 0; i < 120; i++)
                     Assert.That(Sample(clip, i / 10f), Is.EqualTo(Vector4.zero), clip);
@@ -67,7 +66,7 @@ namespace VRMate.Tests
                 (Vector4)Runtime.GetMethod("Current", flags).Invoke(null, new object[] { animator, thinking, explicitTarget });
             try
             {
-                Submit("Idle/idle_6_look", .9f, 1f);
+                Submit("Idle/idle_look", .9f, 1f);
                 Assert.That(Read().w, Is.EqualTo(1));
                 Assert.That(Read(false, true), Is.EqualTo(Vector4.zero));
                 Assert.That(Read(true), Is.EqualTo(Vector4.zero));
@@ -75,7 +74,7 @@ namespace VRMate.Tests
                 Assert.That(Read().z, Is.EqualTo(.5f));
                 Submit("wave_a", .5f, 1f);
                 Assert.That(Read(), Is.EqualTo(Vector4.zero));
-                Submit("Think/think_2_lean", 2f, 1f);
+                Submit("Think/think_lean", 2f, 1f);
                 Assert.That(Read().z, Is.Zero);
                 Assert.That(Read(true).x, Is.EqualTo(41f));
             }
@@ -88,15 +87,15 @@ namespace VRMate.Tests
         [Test]
         public void GazeLeadsTheTurnAndReleasesTheCursor()
         {
-            const string look = "Idle/idle_6_look";
+            const string look = "Idle/idle_look";
             Assert.That(Sample(look, 0), Is.EqualTo(Vector4.zero));
             Assert.That(Sample(look, .6f).z, Is.InRange(.01f, .99f));
             Assert.That(Sample(look, .9f).x, Is.LessThan(-60));
             Assert.That(Sample(look, 3.9f).x, Is.GreaterThan(60));
             Assert.That(Sample(look, 11.4f).z, Is.InRange(.01f, .99f));
             Assert.That(Sample(look, 12), Is.EqualTo(Vector4.zero));
-            Assert.That(Sample("Idle/idle_1_breath", 5f), Is.EqualTo(Vector4.zero));
-            Assert.That(Sample("Think/think_2_lean", 2f).x, Is.EqualTo(41f));
+            Assert.That(Sample("Idle/idle_breath", 5f), Is.EqualTo(Vector4.zero));
+            Assert.That(Sample("Think/think_lean", 2f).x, Is.EqualTo(41f));
         }
     }
 }

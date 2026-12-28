@@ -16,7 +16,7 @@ namespace VRMate
 
         public static float ThighLoad(string clip, float time, bool right, float weight)
         {
-            if (weight <= 0f || !MotionFiles.NameComparer.Equals(clip, "Walk/walk_8")) return 0f;
+            if (weight <= 0f || !MotionFiles.NameComparer.Equals(clip, "Walk/walk")) return 0f;
             // 36 samples per cycle. Build tension from three frames before contact.
             float frame = Mathf.Repeat(time * 30f + (right ? 18f : 0f) + 3f, 36f) - 3f;
             return 100f * Mathf.Clamp01(weight) * Mathf.SmoothStep(0f, 1f, (frame + 3f) / 6f)

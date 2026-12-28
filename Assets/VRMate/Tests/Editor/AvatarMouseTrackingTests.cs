@@ -2207,7 +2207,7 @@ namespace VRMate.Tests
 
             Frame(rig, pose, null, null);
             var original = VrmEye(rig);
-            Show("Idle/idle_6_look", .84f);
+            Show("Idle/idle_look", .84f);
             Frame(rig, pose, null, null);
             Assert.That(Distance(VrmEye(rig), new Vector2(-68f, 9f)), Is.LessThan(.01));
             Frame(rig, pose, FarRight, null);
@@ -2218,7 +2218,7 @@ namespace VRMate.Tests
             Frame(rig, pose, null, null);
             Assert.That(Distance(VrmEye(rig), original), Is.LessThan(.01));
 
-            Show("Think/think_2_lean", 2f);
+            Show("Think/think_lean", 2f);
             Frame(rig, pose, null, ThinkingGaze);
             Assert.That(Distance(VrmEye(rig), new Vector2(41f, 71f)), Is.LessThan(.01));
         }
