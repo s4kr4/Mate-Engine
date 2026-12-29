@@ -159593,6 +159593,10 @@ MonoBehaviour:
   borderWidth: 2
   messageTransparency: 20
   bubbleCornerRadius: 16
+  toolTagColor: {r: 0.22745098, g: 0.2901961, b: 0.40784314, a: 1}
+  toolTagFailedColor: {r: 0.47843137, g: 0.14901961, b: 0.18039216, a: 1}
+  toolTagFontColor: {r: 0.9098039, g: 0.9254902, b: 0.95686275, a: 1}
+  toolTagFontSize: 12
   llmCharacter: {fileID: 7063969291654908835}
   inputPlaceholder: Talk to me!
   streamAudioSource: {fileID: 1197370323}
@@ -253261,6 +253265,10 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   data:
     windowSizeState: 0
+    hasWindowPosition: 0
+    windowPositionX: 0
+    windowPositionY: 0
+    backdropShadow: 1
     soundThreshold: 0.2
     idleSwitchTime: 10
     idleTransitionTime: 1
@@ -253307,6 +253315,7 @@ MonoBehaviour:
     selectedParticleTheme: Standard
     enableFeedSystem: 0
     enableRandomAvatar: 0
+    enableLocomotion: 0
     alarms: []
     timers: []
 --- !u!1 &6901646575481116606
@@ -271300,6 +271309,7 @@ MonoBehaviour:
   enableMinecraftMessagesToggle: {fileID: 1967671819}
   enableFeedSystemToggle: {fileID: 234303502}
   enableRandomAvatarToggle: {fileID: 269300858}
+  enableLocomotionToggle: {fileID: 0}
   bloomObject: {fileID: 147272346}
   dayNightObject: {fileID: 1221425058}
   ambientOcclusionObject: {fileID: 1794725911}
