@@ -9,7 +9,7 @@ namespace VRMate
 {
     /// <summary>
     /// Plays the .vrma files in VRMate/Idle in place of upstream's idle on a VRM 1.0 avatar, and one of
-    /// those in VRMate/Talk while the avatar talks (the next by name each time talking starts), and one of those
+    /// those in VRMate/Talk while the avatar talks (drawn each time talking starts), and one of those
     /// in VRMate/Think while the brain is making a reply and the avatar does not talk (chosen the same way).
     /// IdleSequence decides which clips show, when and how much; this component reads the folders,
     /// gives each clip its motion name, keeps the clips loaded and copies their humanoid
@@ -17,7 +17,7 @@ namespace VRMate
     /// Animator is never touched: without a loadable idle clip, or outside idle, upstream's body shows as
     /// before; while sitting with the hips upright only the talk and think clips show, on the upper body,
     /// and while lying on a window nothing shows (AvatarState.Reach). The folders are read
-    /// again when the avatar changes and whenever IdleSequence asks (the order is about to wrap to the first clip).
+    /// again when the avatar changes and whenever IdleSequence asks (once per normal clip count).
     /// </summary>
     // After the Animator has written this frame's pose. Before MotionPlayer (-50): a tag's motion blends
     // from the pose written here, so it plays on top of the own idle.
@@ -260,7 +260,7 @@ namespace VRMate
                 return;
             }
 
-            sequence = new IdleSequence();
+            sequence = new IdleSequence(new System.Random().NextDouble);
             RequestReload();
         }
 
@@ -432,6 +432,13 @@ namespace VRMate
             var result = new List<IdleClip>();
             foreach (var file in scan.Files)
             {
+                int weight;
+                if (scan.Weights == null || !scan.Weights.TryGetValue(file.Name, out weight))
+                {
+                    weight = 1;
+                }
+
+                if (weight == 0) continue;
                 candidates.Add(file.Path);
                 string failure;
                 if (FailedBefore(file, out failure))
@@ -446,7 +453,7 @@ namespace VRMate
                 if (TryReuse(file, out token))
                 {
                     claimed.Add(token);
-                    result.Add(new IdleClip(token, clips[token].Clip.length, file.Name));
+                    result.Add(new IdleClip(token, clips[token].Clip.length, file.Name, weight));
                     continue;
                 }
 
@@ -485,7 +492,7 @@ namespace VRMate
                     files.Remove(file.Path);
                 }
 
-                result.Add(new IdleClip(token, loaded.Clip.Clip.length, file.Name));
+                result.Add(new IdleClip(token, loaded.Clip.Clip.length, file.Name, weight));
             }
 
             return result;
@@ -632,6 +639,19 @@ namespace VRMate
                 scan.ListError = e.GetType().Name + ": " + e.Message;
             }
 
+            var pathToWeights = Path.Combine(folder, "weights.json");
+            if (File.Exists(pathToWeights))
+            {
+                try
+                {
+                    scan.Weights = IdleClip.ParseWeights(File.ReadAllText(pathToWeights));
+                }
+                catch (Exception e)
+                {
+                    scan.WeightError = e.Message;
+                }
+            }
+
             scan.Selection = IdleFiles.Select(names);
             foreach (var name in scan.Selection.Names)
             {
@@ -667,6 +687,11 @@ namespace VRMate
             if (scan.ListError != null)
             {
                 Warn("list:" + folder, "cannot list the " + label + " folder " + folder + ": " + scan.ListError);
+            }
+
+            if (scan.WeightError != null)
+            {
+                Warn("weights:" + folder, "using equal weights in " + folder + ": " + scan.WeightError);
             }
 
             var overLimit = scan.Selection.OverLimit;
@@ -818,6 +843,8 @@ namespace VRMate
 
             public IdleFileSelection Selection { get; set; }
 
+            public Dictionary<string, int> Weights;
+            public string WeightError;
             public string ListError { get; set; }
         }
     }

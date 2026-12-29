@@ -15,6 +15,51 @@ namespace VRMate.Tests
     /// </summary>
     public class IdleSequenceTests
     {
+        [Test]
+        public void WeightedPlayback_ExcludesPreviousAndReloadsAfterClipCount()
+        {
+            var sequence = new IdleSequence(() => 0.6);
+            var clips = new[] { new IdleClip(A, 2f, "a", 1), new IdleClip(B, 2f, "b", 8), new IdleClip(C, 2f, "c", 1) };
+            sequence.SetClips(clips, null);
+            sequence.Advance(Frame, true);
+            Assert.AreEqual(B, sequence.GetLayer(0).Token);
+            for (var i = 0; i < 90; i++) sequence.Advance(Frame, true);
+            Assert.AreEqual(C, sequence.GetLayer(1).Token);
+            Assert.IsFalse(sequence.TakeReloadRequest());
+            for (var i = 0; i < 60; i++) sequence.Advance(Frame, true);
+            Assert.AreEqual(B, sequence.GetLayer(1).Token);
+            Assert.IsTrue(sequence.TakeReloadRequest());
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void WeightedPlayback_LoopsUntilStateEndsThenExcludesLastName(bool talking)
+        {
+            var sequence = new IdleSequence(() => 0.8);
+            var clips = new[] { new IdleClip(A, 2f, "a", 9), new IdleClip(B, 2f, "b"), new IdleClip(C, 2f, "c", 0) };
+            sequence.SetClips(new[] { new IdleClip(X, 10f, "idle") }, clips, clips);
+            for (var i = 0; i < 90; i++) sequence.Advance(Frame, true);
+            foreach (var expected in new[] { A, B })
+            {
+                sequence.SetTalking(talking);
+                sequence.SetThinking(!talking);
+                for (var i = 0; i < 180; i++) sequence.Advance(Frame, true);
+                Assert.AreEqual(expected, sequence.GetLayer(0).Token);
+                sequence.EndTalking();
+                sequence.SetThinking(false);
+                for (var i = 0; i < 180; i++) sequence.Advance(Frame, true);
+            }
+        }
+
+        [Test]
+        public void Weights_UseMotionNamesAndIgnoreMalformedEntries()
+        {
+            var weights = IdleClip.ParseWeights(@"{""Rest"":4,""skip"":0,""bad"":-1,""other"":""x""}");
+            Assert.AreEqual(4, weights["rest"]);
+            Assert.AreEqual(0, weights["skip"]);
+            Assert.AreEqual(2, weights.Count);
+        }
+
         private const float Frame = 1f / 60f;
         private const float FineFrame = 1f / 240f;
         private const float Tolerance = 1e-3f;

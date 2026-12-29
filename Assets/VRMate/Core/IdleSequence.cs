@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Newtonsoft.Json.Linq;
 
 namespace VRMate
 {
@@ -11,21 +12,37 @@ namespace VRMate
         {
         }
 
-        public IdleClip(long token, float length, string name)
+        public IdleClip(long token, float length, string name, int weight = 1)
         {
             Token = token;
             Length = length;
             Name = name;
+            Weight = weight;
         }
 
         public long Token { get; }
 
         public float Length { get; }
 
-        /// <summary>
-        /// May be null. Only talk and think clips' names are used: they choose the clip each time talking or thinking
-        /// starts.
-        /// </summary>
+        public static Dictionary<string, int> ParseWeights(string json)
+        {
+            var weights = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var property in JObject.Parse(json).Properties())
+            {
+                int weight;
+                if (property.Value.Type == JTokenType.Integer &&
+                    int.TryParse(property.Value.ToString(), out weight) && weight >= 0)
+                {
+                    weights[property.Name] = weight;
+                }
+            }
+
+            return weights;
+        }
+
+        public int Weight { get; }
+
+        /// <summary>Motion name without extension, stable across reloads.</summary>
         public string Name { get; }
     }
 
@@ -57,13 +74,10 @@ namespace VRMate
     }
 
     /// <summary>
-    /// Which idle clips show, at which time and weight. The normal clips play in list order, each to its
-    /// end, cross-fading into the next CrossFadeSeconds before the end; the order wraps to the first.
-    /// While talking (SetTalking true, and TalkHoldSeconds after it turns false) a talk clip loops
-    /// instead: each time talking starts, the one whose name comes next in IdleFiles.NameOrder after the
-    /// one that started last time, wrapping to the smallest name. The name is remembered rather than the
-    /// token or the position, since a reload can give new tokens (a changed file) and add or remove
-    /// clips around it. Without talk clips the current normal clip repeats. Layers are applied in index
+    /// With a random source each start draws by weight, excluding the last name in that folder
+    /// when possible. Without one the sequence follows list order (name order for talk and think).
+    /// Normal clips cross-fade before their end. Talk and think clips loop until the state ends.
+    /// Without talk clips the current normal clip repeats. Layers are applied in index
     /// order over upstream's pose, so their weights are chosen to give the shares: upstream 1 - o, one
     /// layer o, and during a cross-fade the outgoing layer o(1 - c) and the incoming layer o * c, where
     /// o = (being idle) * (own idle shown) and c is the cross-fade progress. Every share moves at a
@@ -72,7 +86,7 @@ namespace VRMate
     /// stops at the point where it would start fading into the next and keeps that pose; talking,
     /// leaving idle and new lists work as without the hold. While thinking (SetThinking true) and not talking (nor in
     /// the hold after it), a think clip loops the same way, moved into over TalkFadeSeconds even while held; it is
-    /// chosen by name as the talk clip is, with its own remembered name. Talking comes first. When thinking ends
+    /// chosen as the talk clip is, with its own remembered name. Talking comes first. When thinking ends
     /// without talking, the order goes on to the normal clip after the one it was at, at once. Without think clips
     /// thinking changes nothing. The avatar's state gives a BodyReach each Advance, and the "being idle" factor is
     /// kept per part of the body: the lower body (and the normal clips' upper body) follows Full, while the talk and
@@ -83,6 +97,37 @@ namespace VRMate
     /// </summary>
     public sealed class IdleSequence
     {
+        private readonly Func<double> _draw;
+        private int _starts;
+
+        public IdleSequence(Func<double> draw = null)
+        {
+            _draw = draw;
+        }
+
+        private int Pick(IdleClip[] clips, string previous)
+        {
+            if (clips.Length == 1) return 0;
+
+            long total = 0;
+            foreach (var clip in clips)
+            {
+                if (previous == null || !StringComparer.OrdinalIgnoreCase.Equals(previous, clip.Name))
+                    total += clip.Weight;
+            }
+
+            var ticket = _draw() * total;
+            for (var i = 0; i < clips.Length; i++)
+            {
+                if (previous != null && StringComparer.OrdinalIgnoreCase.Equals(previous, clips[i].Name))
+                    continue;
+                ticket -= clips[i].Weight;
+                if (ticket < 0) return i;
+            }
+
+            return 0;
+        }
+
         /// <summary>Between clips, from talking back to the normal order, and between own and upstream idle.</summary>
         public const float CrossFadeSeconds = 1f;
 
@@ -215,7 +260,7 @@ namespace VRMate
 
         /// <summary>
         /// Clips whose length is not positive and finite are dropped; null is empty. Used at once when no
-        /// normal clips are in use; otherwise all lists wait until the order next wraps to the first clip
+        /// normal clips are in use; otherwise all lists wait until the next normal playback cycle
         /// (a later call replaces a waiting one).
         /// </summary>
         public void SetClips(IReadOnlyList<IdleClip> normal, IReadOnlyList<IdleClip> talk, IReadOnlyList<IdleClip> think)
@@ -244,10 +289,11 @@ namespace VRMate
                 return;
             }
 
-            _position = 0;
-            _positionBeforeReturn = 0;
-            RequestReloadIfLast(0);
-            var first = Playing.Normal(_normal, 0);
+            _position = _draw == null ? 0 : Pick(_normal, null);
+            _positionBeforeReturn = _position;
+            _starts = 1;
+            RequestReloadIfLast(_position);
+            var first = Playing.Normal(_normal, _position);
             if (_current == null)
             {
                 _current = first;
@@ -404,7 +450,7 @@ namespace VRMate
                 || (_hasPending && (Contains(_pendingNormal, token) || Contains(_pendingTalk, token) || Contains(_pendingThink, token)));
         }
 
-        /// <summary>True once after the order moves to the last normal clip: the caller reads the folders again.</summary>
+        /// <summary>True once at the last start of each normal playback cycle: the caller reads the folders again.</summary>
         public bool TakeReloadRequest()
         {
             var requested = _reloadRequested;
@@ -536,8 +582,8 @@ namespace VRMate
                 if (_current.Kind != target)
                 {
                     var clip = target == ClipKind.Talk
-                        ? NextByName(_talk, ref _talkStarted, ref _lastTalkName)
-                        : NextByName(_think, ref _thinkStarted, ref _lastThinkName);
+                        ? NextLoop(_talk, ref _talkStarted, ref _lastTalkName)
+                        : NextLoop(_think, ref _thinkStarted, ref _lastThinkName);
                     StartMix(Playing.Looping(clip, target), TalkFadeSeconds);
                 }
                 else if (_current.AtCrossFadeStart)
@@ -576,12 +622,13 @@ namespace VRMate
             StartNext();
         }
 
-        /// <summary>Moves to the normal clip after _position; past the last one, the waiting lists take over.</summary>
+        /// <summary>Starts a normal clip, adopting pending lists after one start per list entry.</summary>
         private void StartNext()
         {
             var before = _position;
             var next = _position + 1;
-            if (next >= _normal.Length)
+            var previous = _normal[before].Name;
+            if (_draw == null ? next >= _normal.Length : _starts >= _normal.Length)
             {
                 if (_hasPending)
                 {
@@ -600,8 +647,15 @@ namespace VRMate
                     return;
                 }
 
+                _starts = 0;
                 next = 0;
                 before = _normal.Length - 1;
+            }
+
+            if (_draw != null)
+            {
+                next = Pick(_normal, previous);
+                _starts++;
             }
 
             _positionBeforeReturn = before;
@@ -616,8 +670,15 @@ namespace VRMate
         /// rather than found by position, so the order the caller lists the clips in does not matter.
         /// Remembers the chosen name in started and lastName. clips must not be empty.
         /// </summary>
-        private static IdleClip NextByName(IdleClip[] clips, ref bool started, ref string lastName)
+        private IdleClip NextLoop(IdleClip[] clips, ref bool started, ref string lastName)
         {
+            if (_draw != null)
+            {
+                var chosenClip = clips[Pick(clips, lastName)];
+                lastName = chosenClip.Name;
+                return chosenClip;
+            }
+
             var smallest = 0;
             var next = -1;
             for (var i = 0; i < clips.Length; i++)
@@ -650,7 +711,7 @@ namespace VRMate
 
         private void RequestReloadIfLast(int index)
         {
-            if (index == _normal.Length - 1)
+            if (_draw == null ? index == _normal.Length - 1 : _starts == _normal.Length)
             {
                 _reloadRequested = true;
             }
@@ -667,7 +728,7 @@ namespace VRMate
             for (var i = 0; i < clips.Count; i++)
             {
                 var length = clips[i].Length;
-                if (length > 0f && !float.IsInfinity(length))
+                if (clips[i].Weight > 0 && length > 0f && !float.IsInfinity(length))
                 {
                     valid.Add(clips[i]);
                 }
