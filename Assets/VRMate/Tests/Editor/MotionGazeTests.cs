@@ -15,6 +15,21 @@ namespace VRMate.Tests
             return (Vector4)Runtime.GetMethod("Sample").Invoke(null, new object[] { clip, time, weight });
         }
 
+        [Test]
+        public void FringeLooksUpRightAndSuppressesTrackingThroughAllThreeTouches()
+        {
+            const string clip = "Idle/idle_fringe";
+            Assert.That(Sample(clip, .25f), Is.EqualTo(Vector4.zero));
+            // The eyes lead slightly and are still moving as the hand rises.
+            var beforeLift = Sample(clip, .94f).y;
+            Assert.That(beforeLift, Is.InRange(1f, 59f));
+            Assert.That(Sample(clip, 1.1f).y, Is.InRange(beforeLift + 1f, 59f));
+            foreach (float t in new[] { 1.3f, 2.3f, 2.7f, 3.55f, 4.45f, 4.8f })
+                Assert.That(Sample(clip, t), Is.EqualTo(new Vector4(45, 60, 1, 1)));
+            Assert.That(Sample(clip, 5.7f), Is.EqualTo(Vector4.zero));
+        }
+
+        [TestCase("Idle/idle_fringe", 2.7f)]
         [TestCase("Idle/idle_breath", 2.5f)]
         [TestCase("Idle/idle_sway", 1f)]
         [TestCase("Idle/idle_stretch", 4f)]

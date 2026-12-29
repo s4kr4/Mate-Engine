@@ -40,6 +40,7 @@ namespace VRMate
 
         private static readonly Dictionary<string, Cue[]> Cues = new Dictionary<string, Cue[]>(MotionFiles.NameComparer)
         {
+            ["Idle/idle_fringe"] = new[] { new Cue(.8f, 1.24f, 4.82f, 5.25f, 45, 60) },
             ["Idle/idle_breath"] = new[] { new Cue(2.1f, 2.33f, 3.1f, 3.48f, -17, 6), new Cue(7.46f, 7.71f, 8.65f, 9.04f, 22, -9) },
             ["Idle/idle_sway"] = new[] { new Cue(.63f, .88f, 1.4f, 2.12f, -26, 4), new Cue(3.2f, 3.5f, 4.16f, 4.86f, 24, -6), new Cue(7.9f, 8.15f, 8.69f, 9.14f, 17, 3) },
             ["Idle/idle_stretch"] = new[] { new Cue(.86f, 1.19f, 1.68f, 2.16f, 0, -27), new Cue(2.04f, 2.7f, 5.91f, 7.2f, -9, 46), new Cue(7.6f, 8.03f, 8.84f, 10, 6, -26) },
@@ -119,7 +120,8 @@ namespace VRMate
                     influence = Mathf.Max(influence, cue.Influence(time));
                 }
                 turn = thinking || name.IndexOf('/') < 0 ||
-                       MotionFiles.NameComparer.Equals(name, "Idle/idle_stretch");
+                       MotionFiles.NameComparer.Equals(name, "Idle/idle_stretch") ||
+                       MotionFiles.NameComparer.Equals(name, "Idle/idle_fringe");
             }
 
             float amount = influence * Mathf.Clamp01(weight);
