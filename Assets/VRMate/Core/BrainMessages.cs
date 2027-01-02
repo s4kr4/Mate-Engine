@@ -210,6 +210,16 @@ namespace VRMate
         public bool IsOn { get; }
     }
 
+    public sealed class TestModeMessage : BrainMessage
+    {
+        public TestModeMessage(bool isOn)
+        {
+            IsOn = isOn;
+        }
+
+        public bool IsOn { get; }
+    }
+
     public sealed class HeardMessage : BrainMessage
     {
         public HeardMessage(string text)

@@ -112,6 +112,47 @@ namespace VRMate.Tests
             _assets.Clear();
         }
 
+        [Test]
+        public void TestMode_RemainsVisibleWhileTypingAndClearsOnDisconnect()
+        {
+            var link = NewObject("BrainLink (test)").AddComponent(GameType("VRMate.BrainLink"));
+            InvokeOn(link, "Awake");
+            try
+            {
+                var scene = Arrange();
+                Initialize(scene);
+                var input = scene.Menu.GetComponentInChildren<InputField>();
+                input.SetTextWithoutNotify("書きかけ");
+
+                Text VisibleTestModeLabel()
+                {
+                    InvokeOn(scene.ChatBot, "RefreshTestModeIndicator");
+                    return scene.Menu.GetComponentsInChildren<Text>().SingleOrDefault(text =>
+                        text.isActiveAndEnabled && text.text == "テスト中");
+                }
+
+                Assert.That(VisibleTestModeLabel(), Is.Null);
+                var draft = input.textComponent.rectTransform;
+                var originalWidth = draft.rect.width;
+                InvokeOn(link, "Dispatch", new LinkEvent(LinkEventKind.Message, "{\"type\":\"test_mode\",\"state\":\"on\"}"));
+                var label = VisibleTestModeLabel();
+                Assert.That(label, Is.Not.Null);
+                Assert.That(draft.rect.width, Is.GreaterThan(0f).And.LessThan(originalWidth));
+                var badge = RectIn(label.rectTransform, draft);
+                Assert.That(badge.width, Is.GreaterThan(0f));
+                Assert.That(badge.xMin, Is.GreaterThanOrEqualTo(draft.rect.xMax - Tolerance));
+                InvokeOn(link, "Dispatch", new LinkEvent(LinkEventKind.Disconnected, null));
+                Assert.That(VisibleTestModeLabel(), Is.Null);
+                Assert.That(draft.rect.width, Is.EqualTo(originalWidth).Within(Tolerance));
+                Assert.That(input.text, Is.EqualTo("書きかけ"));
+            }
+            finally
+            {
+                // EditMode では手で呼んだ Awake に対応するシングルトンの解除も行う。
+                InvokeOn(link, "OnDestroy");
+            }
+        }
+
         // ---- タグの背景の形 ----
 
         /// <summary>

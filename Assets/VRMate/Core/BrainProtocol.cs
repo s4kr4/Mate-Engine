@@ -158,7 +158,9 @@ namespace VRMate
                 case "heard":
                     return InterpretHeard(obj);
                 case "thinking":
-                    return InterpretThinking(obj);
+                    return InterpretSwitch(obj, type, on => new ThinkingMessage(on));
+                case "test_mode":
+                    return InterpretSwitch(obj, type, on => new TestModeMessage(on));
                 case "tools":
                     return InterpretTools(obj);
                 default:
@@ -499,11 +501,11 @@ namespace VRMate
         }
 
         /// <summary>Read as listen's state is: only the exact names count, any other string is ignored.</summary>
-        private static BrainMessage InterpretThinking(JObject obj)
+        private static BrainMessage InterpretSwitch(JObject obj, string type, Func<bool, BrainMessage> create)
         {
             string state;
             string problem;
-            if (!TryReadString(obj, "thinking: state", "state", out state, out problem))
+            if (!TryReadString(obj, type + ": state", "state", out state, out problem))
             {
                 return new InvalidMessage(null, problem);
             }
@@ -511,11 +513,11 @@ namespace VRMate
             switch (state)
             {
                 case "on":
-                    return new ThinkingMessage(true);
+                    return create(true);
                 case "off":
-                    return new ThinkingMessage(false);
+                    return create(false);
                 default:
-                    return new IgnoredMessage("thinking: unknown state '" + Shorten(state) + "'");
+                    return new IgnoredMessage(type + ": unknown state '" + Shorten(state) + "'");
             }
         }
 

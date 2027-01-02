@@ -29,6 +29,7 @@ namespace VRMate
         private LinkClient client;
 
         public static BrainLink Instance { get; private set; }
+        public bool IsTestMode { get; private set; }
 
         /// <summary>
         /// Raised on the main thread with a sentence the brain heard, in the order the brain sent it, so it
@@ -127,6 +128,7 @@ namespace VRMate
                     Debug.Log("[VRMate] connected to the brain");
                     break;
                 case LinkEventKind.Disconnected:
+                    IsTestMode = false;
                     Debug.Log("[VRMate] disconnected from the brain");
 
                     // Raise never throws, so the speech player below is always reset.
@@ -235,6 +237,13 @@ namespace VRMate
             if (listen != null)
             {
                 Raise(ListenChanged, listen.State);
+                return;
+            }
+
+            var testMode = message as TestModeMessage;
+            if (testMode != null)
+            {
+                IsTestMode = testMode.IsOn;
                 return;
             }
 
