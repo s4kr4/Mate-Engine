@@ -90,6 +90,8 @@ namespace LLMUnitySamples
         private bool layoutDirty;
 
         private InputBubble inputBubble;
+        private GameObject testModeBadge;
+        private float normalInputWidth;
         private List<Bubble> chatBubbles = new List<Bubble>();
         private bool blockInput = true;
         private BubbleUI playerUI, aiUI;
@@ -678,12 +680,51 @@ namespace LLMUnitySamples
             contentRect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, y + bottomPadding);
         }
 
+        // VRMate: use a separate label so typing or a voice prompt cannot hide the mode.
+        void RefreshTestModeIndicator()
+        {
+            bool testing = BrainLink.Instance != null && BrainLink.Instance.IsTestMode;
+            if (testing == (testModeBadge != null && testModeBadge.activeSelf)) return;
+
+            const float width = 76f;
+            float gap = textPadding + borderWidth + 6f;
+            if (testing) normalInputWidth = inputBubble.GetRectTransform().rect.width;
+            if (testModeBadge == null)
+            {
+                testModeBadge = new GameObject("TestModeBadge", typeof(RectTransform), typeof(Image));
+                var badge = testModeBadge.GetComponent<Image>();
+                var rect = badge.rectTransform;
+                rect.SetParent(inputBubble.GetRectTransform(), false);
+                rect.anchorMin = rect.anchorMax = new Vector2(1f, 0.5f);
+                rect.pivot = new Vector2(0f, 0.5f);
+                rect.anchoredPosition = Vector2.right * gap;
+                rect.sizeDelta = new Vector2(width, 28f);
+                badge.color = new Color32(255, 210, 109, 255);
+                badge.raycastTarget = false;
+
+                var label = new GameObject("Label", typeof(RectTransform), typeof(Text)).GetComponent<Text>();
+                label.rectTransform.SetParent(rect, false);
+                inputBubble.SyncParentRectTransform(label.rectTransform);
+                label.font = font;
+                label.fontSize = 14;
+                label.alignment = TextAnchor.MiddleCenter;
+                label.color = new Color32(61, 36, 4, 255);
+                label.raycastTarget = false;
+                label.text = "テスト中";
+            }
+
+            // Keep the badge inside the original width, clear of the draft, caret and border.
+            inputBubble.SetInputWidth(testing ? normalInputWidth - width - gap : normalInputWidth);
+            testModeBadge.SetActive(testing);
+        }
+
         void Update()
         {
             RefreshAvatarIfChanged();
             SubscribeSpeechPlayer();
             voiceInput.Attach(BrainLink.Instance);
             UpdateConnectionPlaceholder();
+            RefreshTestModeIndicator();
             // VRMate: moves the thinking dots; while the panel is closed they are not seen, so stopping them then is harmless.
             aiReplyWriter.Tick(Time.deltaTime);
             // VRMate: upstream closes the chat panel only with the mouse, so Esc closes it too. An Esc while the IME is

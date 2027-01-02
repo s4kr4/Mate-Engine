@@ -607,6 +607,13 @@ namespace LLMUnitySamples
         string lastDraft;
         int lastStart = -1;
 
+        public void RewrapDraft()
+        {
+            // The test mode badge changes the available width even for an unchanged draft.
+            lastStart = -1;
+            ForceLabelUpdate();
+        }
+
         public void CreatePreview(float lineHeight)
         {
             var mask = new GameObject("Next line", typeof(RectTransform), typeof(RectMask2D)).GetComponent<RectTransform>();
@@ -796,6 +803,12 @@ namespace LLMUnitySamples
             }
         }
 
+
+        public void SetInputWidth(float width)
+        {
+            GetRectTransform().SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, width);
+            ((ChatInputField)inputField).RewrapDraft();
+        }
 
         public void ScrollUnderPointer()
         {
