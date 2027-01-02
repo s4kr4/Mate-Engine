@@ -137,10 +137,13 @@ namespace VRMate.Tests
                 InvokeOn(link, "Dispatch", new LinkEvent(LinkEventKind.Message, "{\"type\":\"test_mode\",\"state\":\"on\"}"));
                 var label = VisibleTestModeLabel();
                 Assert.That(label, Is.Not.Null);
-                Assert.That(draft.rect.width, Is.GreaterThan(0f).And.LessThan(originalWidth));
+                Assert.That(draft.rect.width, Is.EqualTo(originalWidth).Within(Tolerance));
+                var border = RectIn((RectTransform)input.transform.Find("Border"), draft);
                 var badge = RectIn(label.rectTransform, draft);
                 Assert.That(badge.width, Is.GreaterThan(0f));
-                Assert.That(badge.xMin, Is.GreaterThanOrEqualTo(draft.rect.xMax - Tolerance));
+                Assert.That(badge.height, Is.GreaterThan(0f));
+                Assert.That(badge.yMax, Is.LessThan(border.yMin));
+                Assert.That(badge.xMax, Is.EqualTo(border.xMax).Within(Tolerance));
                 InvokeOn(link, "Dispatch", new LinkEvent(LinkEventKind.Disconnected, null));
                 Assert.That(VisibleTestModeLabel(), Is.Null);
                 Assert.That(draft.rect.width, Is.EqualTo(originalWidth).Within(Tolerance));

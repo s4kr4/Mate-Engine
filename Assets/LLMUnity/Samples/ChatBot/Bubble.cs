@@ -607,13 +607,6 @@ namespace LLMUnitySamples
         string lastDraft;
         int lastStart = -1;
 
-        public void RewrapDraft()
-        {
-            // The test mode badge changes the available width even for an unchanged draft.
-            lastStart = -1;
-            ForceLabelUpdate();
-        }
-
         public void CreatePreview(float lineHeight)
         {
             var mask = new GameObject("Next line", typeof(RectTransform), typeof(RectMask2D)).GetComponent<RectTransform>();
@@ -753,6 +746,7 @@ namespace LLMUnitySamples
     class InputBubble : Bubble
     {
         Canvas caretCanvas;
+        GameObject testModeBadge;
         protected InputField inputField;
         protected GameObject placeholderObject;
 
@@ -803,11 +797,37 @@ namespace LLMUnitySamples
             }
         }
 
-
-        public void SetInputWidth(float width)
+        // VRMate: use a separate label so typing or a voice prompt cannot hide the mode.
+        public void SetTestMode(bool testing)
         {
-            GetRectTransform().SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, width);
-            ((ChatInputField)inputField).RewrapDraft();
+            if (testing == (testModeBadge != null && testModeBadge.activeSelf)) return;
+
+            if (testModeBadge == null)
+            {
+                testModeBadge = new GameObject("TestModeBadge", typeof(RectTransform), typeof(Image));
+                var badge = testModeBadge.GetComponent<Image>();
+                var rect = badge.rectTransform;
+                var border = GetBorderImage();
+                rect.SetParent(border != null ? border.rectTransform : GetOuterRectTransform(), false);
+                rect.anchorMin = rect.anchorMax = Vector2.right;
+                rect.pivot = Vector2.one;
+                rect.anchoredPosition = Vector2.down * 6f;
+                rect.sizeDelta = new Vector2(76f, 28f);
+                badge.color = new Color32(255, 210, 109, 255);
+                badge.raycastTarget = false;
+
+                var label = new GameObject("Label", typeof(RectTransform), typeof(Text)).GetComponent<Text>();
+                label.rectTransform.SetParent(rect, false);
+                SyncParentRectTransform(label.rectTransform);
+                label.font = inputField.textComponent.font;
+                label.fontSize = 14;
+                label.alignment = TextAnchor.MiddleCenter;
+                label.color = new Color32(61, 36, 4, 255);
+                label.raycastTarget = false;
+                label.text = "テスト中";
+            }
+
+            testModeBadge.SetActive(testing);
         }
 
         public void ScrollUnderPointer()
